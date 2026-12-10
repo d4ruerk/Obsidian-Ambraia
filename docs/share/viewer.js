@@ -1,4 +1,4 @@
-/*! Ambraia share viewer 1.1.1 — https://github.com/d4ruerk/Obsidian-Ambraia
+/*! Ambraia share viewer 1.1.2 — https://github.com/d4ruerk/Obsidian-Ambraia
 Copyright (c) 2026 d4ruerk — GNU General Public License v3.0 (GPL-3.0).
 Includes code from @noble/ciphers and @noble/hashes — Copyright (c) 2022 Paul Miller (https://paulmillr.com) — MIT License.
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:

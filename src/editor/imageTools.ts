@@ -189,7 +189,7 @@ function buildItems(plugin: AmbraiaPlugin, ref: EmbedRef, e: Embed, after: () =>
 				m.addItem((i) =>
 					i.setTitle(tx('Scarica nel vault')).setIcon('download').onClick(async () => {
 						try {
-							const r = await requestUrl({ url: e.target, headers: { 'User-Agent': 'Ambraia/1.1.1 (+https://github.com/d4ruerk/Obsidian-Ambraia)' } });
+							const r = await requestUrl({ url: e.target, headers: { 'User-Agent': 'Ambraia/1.1.2 (+https://github.com/d4ruerk/Obsidian-Ambraia)' } });
 							const type = (r.headers['content-type'] ?? '').split(';')[0];
 							const ext = /png/.test(type) ? 'png' : /gif/.test(type) ? 'gif' : /webp/.test(type) ? 'webp' : /svg/.test(type) ? 'svg' : 'jpg';
 							let base = 'immagine';

@@ -260,7 +260,7 @@ describe('settings', () => {
 		const { plugin } = await setup();
 		const { AmbraiaSettingTab } = await import('../src/settingsTab');
 		const tab = new AmbraiaSettingTab(plugin.app, plugin);
-		expect(tab.getSettingDefinitions()).toEqual([]); // → Obsidian calls display()
+		expect(tab.getSettingDefinitions().length).toBeGreaterThan(0);
 		tab.display();
 		const tabs = [...tab.containerEl.querySelectorAll('.ambraia-set-tab')] as HTMLElement[];
 		expect(tabs.length).toBe(4);

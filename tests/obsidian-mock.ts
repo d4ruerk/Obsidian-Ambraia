@@ -337,6 +337,16 @@ export class PluginSettingTab {
 		this.containerEl = globalThis.document?.createElement('div');
 	}
 	update() {}
+	display() {
+		const defs = (this as unknown as { getSettingDefinitions?(): Array<{ render?: (s: Setting, g: unknown) => void }> }).getSettingDefinitions?.() ?? [];
+		this.containerEl.empty();
+		for (const d of defs) {
+			if (typeof d?.render === 'function') {
+				const s = new Setting(this.containerEl);
+				d.render(s, null);
+			}
+		}
+	}
 }
 /** Test helpers: Obsidian calls display() when getSettingDefinitions() is empty; sections are tabs. */
 export function showSettingsPage(tab: any, id: string): HTMLElement {

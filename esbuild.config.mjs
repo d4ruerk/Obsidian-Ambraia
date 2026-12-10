@@ -70,11 +70,11 @@ Copyright (c) 2026 d4ruerk — GNU General Public License v3.0 (GPL-3.0).
 Includes code from @noble/ciphers and @noble/hashes — Copyright (c) 2022 Paul Miller (https://paulmillr.com) — MIT License.
 ${MIT}
 */`;
-const viewer = await esbuild.context({ entryPoints: ['src/share/viewer.ts'], bundle: true, format: 'iife', target: 'es2022', legalComments: 'none', banner: { js: viewerBanner }, charset: 'utf8', logLevel: 'info', minify: prod, outfile: 'docs/share/viewer.js' });
+const viewer = await esbuild.context({ entryPoints: ['web/share/viewer.ts'], bundle: true, format: 'iife', target: 'es2022', legalComments: 'none', banner: { js: viewerBanner }, charset: 'utf8', logLevel: 'info', minify: prod, outfile: 'docs/share/viewer.js' });
 const contexts = [ctx, css, viewer];
-if (fs.existsSync('src/pair/launcher.ts')) {
+if (fs.existsSync('web/pair/launcher.ts')) {
   const pairBanner = `/*! ${manifest.name} pair launcher ${manifest.version} — https://github.com/d4ruerk/Obsidian-Ambraia\nCopyright (c) 2026 d4ruerk — GNU General Public License v3.0 (GPL-3.0).\n*/`;
-  contexts.push(await esbuild.context({ entryPoints: ['src/pair/launcher.ts'], bundle: true, format: 'iife', target: 'es2022', legalComments: 'none', banner: { js: pairBanner }, charset: 'utf8', logLevel: 'info', minify: prod, outfile: 'docs/pair/pair.js' }));
+  contexts.push(await esbuild.context({ entryPoints: ['web/pair/launcher.ts'], bundle: true, format: 'iife', target: 'es2022', legalComments: 'none', banner: { js: pairBanner }, charset: 'utf8', logLevel: 'info', minify: prod, outfile: 'docs/pair/pair.js' }));
 }
 if (prod) {
   for (const c of contexts) await c.rebuild();

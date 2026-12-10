@@ -1,7 +1,7 @@
 import { FuzzySuggestModal, Modal, Notice, Setting, TFile, setIcon } from 'obsidian';
 import type AmbraiaPlugin from '../main';
 import { tx } from '../i18n';
-import type { CalendarItem, CalendarItemKind, RecurrenceType } from './store';
+import type { CalendarItem, RecurrenceType } from './store';
 import { getIconFor, renderIcon } from '../ui/util';
 
 class NoteSuggestModal extends FuzzySuggestModal<TFile> {

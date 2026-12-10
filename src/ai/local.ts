@@ -17,7 +17,7 @@ export interface NetRes {
 export type Net = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; binary?: boolean }) => Promise<NetRes>;
 
 /** Honest user agent: sites can see that the request comes from Ambraia on behalf of the user. */
-const UA = 'Mozilla/5.0 (compatible; Ambraia/1.1.1; +https://github.com/d4ruerk/Obsidian-Ambraia)';
+const UA = 'Mozilla/5.0 (compatible; Ambraia/1.1.2; +https://github.com/d4ruerk/Obsidian-Ambraia)';
 
 /** requestUrl: no CORS limits, works on desktop and mobile. Tests replace it. */
 export let net: Net = async (url, init = {}) => {
