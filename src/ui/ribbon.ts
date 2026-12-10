@@ -143,12 +143,11 @@ export class RibbonTools {
 		const proto = Menu.prototype as unknown as Record<'showAtMouseEvent' | 'showAtPosition', Shower>;
 		const origEvent = proto.showAtMouseEvent;
 		const origPos = proto.showAtPosition;
-		const self = this;
 		const take = (menu: Menu) => {
-			const kind = self.pending;
+			const kind = this.pending;
 			if (!kind) return;
-			self.pending = null;
-			self.addItems(menu, kind);
+			this.pending = null;
+			this.addItems(menu, kind);
 		};
 		proto.showAtMouseEvent = function (this: Menu, ...a: unknown[]) {
 			take(this);

@@ -27,7 +27,8 @@ const td = new TextDecoder();
 
 export function randomBytes(n: number): Uint8Array {
 	const b = new Uint8Array(n);
-	globalThis.crypto.getRandomValues(b);
+	const c = typeof window !== 'undefined' ? window.crypto : crypto;
+	c.getRandomValues(b);
 	return b;
 }
 
@@ -77,6 +78,7 @@ export async function passwordKey(password: string, salt: Uint8Array, log2m: num
 export type ShareFailure = 'corrupt' | 'password' | 'expired' | 'notyet' | 'revoked' | 'exhausted' | 'gone' | 'locked' | 'too-large' | 'offline' | 'unsupported' | 'readonly' | 'session' | 'conflict';
 
 export class ShareError extends Error {
+	profiles?: SharedNoteProfileInfo[];
 	constructor(public code: ShareFailure) {
 		super(code);
 		this.name = 'ShareError';
@@ -242,7 +244,7 @@ export type LiveAnswer = { note: SharedNote } | { saved: { text: string; merged:
 export function makeResponse(keys: LiveKeys, k1: Uint8Array | null, nonce: Uint8Array, r: LiveAnswer): string {
 	const iv = randomBytes(24);
 	const ok = !('error' in r) && !!k1;
-	const key = ok ? kdf(k1!, 'ambraia live answer', 32, nonce) : keys.k0;
+	const key = !('error' in r) && k1 ? kdf(k1, 'ambraia live answer', 32, nonce) : keys.k0;
 	let body: Record<string, unknown>;
 	if ('note' in r) body = { t: r.note.title, m: r.note.md, c: r.note.created, e: r.note.expires, l: r.note.left ?? null, w: !!r.note.canEdit, p: r.note.profile ?? '', s: r.note.session ?? '', pfs: r.note.profiles };
 	else if ('saved' in r) body = { saved: 1, m: r.saved.text, mg: r.saved.merged };
@@ -272,7 +274,8 @@ export function openResponse(keys: LiveKeys, k1: Uint8Array, nonce: Uint8Array, 
 	const key = ok ? kdf(k1, 'ambraia live answer', 32, nonce) : keys.k0;
 	let o: { t?: unknown; m?: unknown; c?: unknown; e?: unknown; l?: unknown; w?: unknown; p?: unknown; s?: unknown; err?: unknown; saved?: unknown; mg?: unknown; pfs?: unknown };
 	try {
-		o = JSON.parse(td.decode(xchacha20poly1305(key, b.subarray(1, 25), cat(te.encode('r2'), nonce)).decrypt(b.subarray(25))));
+		const raw = td.decode(xchacha20poly1305(key, b.subarray(1, 25), cat(te.encode('r2'), nonce)).decrypt(b.subarray(25)));
+		o = JSON.parse(raw) as typeof o;
 	} catch {
 		throw new ShareError('corrupt');
 	}
@@ -280,7 +283,7 @@ export function openResponse(keys: LiveKeys, k1: Uint8Array, nonce: Uint8Array, 
 	if (!ok) {
 		const known: ShareFailure[] = ['password', 'expired', 'notyet', 'revoked', 'exhausted', 'gone', 'locked', 'too-large', 'readonly', 'session', 'conflict'];
 		const err = new ShareError(known.includes(o.err as ShareFailure) ? (o.err as ShareFailure) : 'corrupt');
-		if (Array.isArray(o.pfs)) (err as any).profiles = o.pfs;
+		if (Array.isArray(o.pfs)) err.profiles = o.pfs as SharedNoteProfileInfo[];
 		throw err;
 	}
 	if (typeof o.m !== 'string') throw new ShareError('corrupt');

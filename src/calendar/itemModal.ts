@@ -170,7 +170,7 @@ export class CalendarItemModal extends Modal {
 			});
 
 		// 4. Note collegate
-		const notesSetting = new Setting(contentEl)
+		new Setting(contentEl)
 			.setName(tx('Note collegate'))
 			.setDesc(tx('Associa una o più note per ricordarsi a cosa fa riferimento.'))
 			.addButton((btn) => {
@@ -251,13 +251,13 @@ export class CalendarItemModal extends Modal {
 
 			const payload = {
 				title,
-				kind: (this.item.kind || 'event') as CalendarItemKind,
+				kind: this.item.kind || 'event',
 				date,
 				endDate,
 				allDay: !!this.item.allDay,
 				startTime: this.item.allDay ? undefined : this.item.startTime || '09:00',
 				endTime: this.item.allDay ? undefined : this.item.endTime || '10:00',
-				recurrence: (this.item.recurrence || 'none') as RecurrenceType,
+				recurrence: this.item.recurrence || 'none',
 				notes: this.selectedNotes,
 				completed: this.item.completed ?? false,
 			};

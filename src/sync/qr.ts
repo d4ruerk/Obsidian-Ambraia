@@ -145,8 +145,8 @@ export function encodeQrMatrix(text: string): boolean[][] {
 	}
 
 	const size = ver * 4 + 17;
-	const mat: number[][] = Array.from({ length: size }, () => Array(size).fill(-1));
-	const reserved: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
+	const mat: number[][] = Array.from({ length: size }, () => new Array<number>(size).fill(-1));
+	const reserved: boolean[][] = Array.from({ length: size }, () => new Array<boolean>(size).fill(false));
 
 	const setFunc = (r: number, c: number, dark: boolean) => {
 		mat[r][c] = dark ? 1 : 0;
@@ -264,7 +264,6 @@ function maskBit(mask: number, r: number, c: number): boolean {
 }
 
 function applyMask(mat: number[][], reserved: boolean[][], mask: number): number[][] {
-	const size = mat.length;
 	return mat.map((row, r) =>
 		row.map((v, c) => (reserved[r][c] ? v : maskBit(mask, r, c) ? v ^ 1 : v)),
 	);

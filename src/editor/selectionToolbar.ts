@@ -165,7 +165,7 @@ export function selectionToolbar(plugin: AmbraiaPlugin): Extension {
 				// AI is always the last button, and only when it is set up
 				const ai: BarItem[] =
 					plugin.settings.aiEnabled && plugin.ai.ready
-						? ['sep', { icon: 'sparkles', text: 'AI', label: tx('Chiedi all’AI'), onClick: (e: MouseEvent) => showAiMenu(plugin, e, cmTarget(v, from, to), file, () => bar.hide()) }]
+						? ['sep', { icon: 'sparkles', text: 'AI', label: tx('Chiedi all’AI'), cls: 'is-ai', onClick: (e: MouseEvent) => showAiMenu(plugin, e, cmTarget(v, from, to), file, () => bar.hide()) }]
 						: [];
 
 				if (kind === 'image') {

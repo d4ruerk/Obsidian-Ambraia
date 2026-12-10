@@ -64,7 +64,6 @@ const T = {
 	} as Record<ShareFailure, string>,
 };
 
-const fmt = (s: string, v: string | number) => s.replace('{0}', String(v));
 const $ = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
 	const e = document.createElement(tag);
 	if (cls) e.className = cls;
@@ -97,7 +96,7 @@ function main() {
 		status.textContent = !frag ? T.noLink : frag.startsWith('c1') || frag.startsWith('s1') ? T.fail.unsupported : T.fail.corrupt;
 		return;
 	}
-	if (!globalThis.crypto?.getRandomValues) {
+	if (!window.crypto?.getRandomValues) {
 		status.textContent = T.fail.unsupported;
 		return;
 	}
@@ -164,7 +163,7 @@ function main() {
 
 	let dirty = false;
 	let retryOnline: (() => void) | null = null;
-	let timer: ReturnType<typeof setTimeout> | null = null;
+	let timer: number | null = null;
 	addEventListener('online', () => retryOnline?.());
 	addEventListener('beforeunload', (e) => {
 		if (dirty) e.preventDefault();
@@ -173,7 +172,7 @@ function main() {
 	const show = (opened: OpenedLink, password: string) => {
 		// a change still waiting for another profile is dropped with it
 		retryOnline = null;
-		if (timer) clearTimeout(timer);
+		if (timer) window.clearTimeout(timer);
 		timer = null;
 		dirty = false;
 		const note = opened.note;
@@ -280,8 +279,8 @@ function main() {
 					// nobody reachable now: keep the change and retry by itself
 					pending = text;
 					info.textContent = T.pending;
-					if (timer) clearTimeout(timer);
-					timer = setTimeout(() => void trySave(), 30_000);
+					if (timer) window.clearTimeout(timer);
+					timer = window.setTimeout(() => void trySave(), 30_000);
 				} else info.textContent = T.fail[code] ?? T.fail.corrupt;
 			} finally {
 				busy = false;
@@ -313,7 +312,7 @@ function main() {
 			show(opened, password);
 		} catch (e) {
 			const code: ShareFailure = e instanceof ShareError ? e.code : 'corrupt';
-			const profiles: Array<{ label: string; password: boolean; canEdit: boolean }> | undefined = (e as any).profiles;
+			const profiles = e instanceof ShareError ? e.profiles : undefined;
 			if (code === 'password') {
 				if (profiles && profiles.length > 1) {
 					askProfilePassword(profiles, password ? T.fail.password : T.needPw);

@@ -3,7 +3,6 @@ import { moment } from '../ui/util';
 import type AmbraiaPlugin from '../main';
 import { availablePath, displayName, getIconFor, prompt, renderIcon, sanitizeFileName } from '../ui/util';
 import {
-	appendLine,
 	CalendarIndex,
 	createPeriodic,
 	dailyConfig,
@@ -12,7 +11,6 @@ import {
 	findPeriodic,
 	isoDay,
 	monthGrid,
-	newTaskLine,
 	rescheduleTaskLine,
 	resolveWeekStart,
 	toggleTaskLine,
@@ -20,7 +18,6 @@ import {
 } from './dates';
 import { tx } from '../i18n';
 import { CalendarItemModal } from './itemModal';
-import type { CalendarItem } from './store';
 
 export const CALENDAR_VIEW = 'ambraia-calendar';
 type Moment = import('../ui/util').Moment;

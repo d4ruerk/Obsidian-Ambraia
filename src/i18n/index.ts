@@ -13,7 +13,6 @@ export const LANGS: Record<string, string> = {
 	zh: '中文',
 	ja: '日本語',
 };
-const OVERRIDE = 'ambraia-language';
 
 const supported = (l: string | null | undefined) => {
 	const base = (l ?? '').toLowerCase().split(/[-_]/)[0];
@@ -31,15 +30,7 @@ export function detectLanguage(): string {
 	return supported(l) ?? 'en';
 }
 
-const initial = () => {
-	try {
-		return supported(window.localStorage.getItem(OVERRIDE)) ?? detectLanguage();
-	} catch {
-		return detectLanguage();
-	}
-};
-
-let lang = typeof window === 'undefined' ? 'it' : initial();
+let lang = typeof window === 'undefined' ? 'it' : detectLanguage();
 let table: string[] | null = null;
 let source: string[] | null = null;
 let index: Map<string, number> | null = null;
@@ -47,15 +38,9 @@ let index: Map<string, number> | null = null;
 export const currentLanguage = () => lang;
 export const isRtl = () => lang === 'ar';
 
-/** 'auto' follows Obsidian; anything else forces a language (applied fully after a reload). */
+/** 'auto' follows Obsidian; anything else forces a language (persisted in plugin settings). */
 export function setLanguage(choice: string) {
 	const next = choice === 'auto' ? detectLanguage() : (supported(choice) ?? detectLanguage());
-	try {
-		if (choice === 'auto') window.localStorage.removeItem(OVERRIDE);
-		else window.localStorage.setItem(OVERRIDE, next);
-	} catch {
-		/* ignore */
-	}
 	if (next !== lang) {
 		lang = next;
 		table = null;

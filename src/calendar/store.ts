@@ -55,7 +55,7 @@ export class CalendarStore {
 			const path = await this.getFilePath();
 			if (await this.app.vault.adapter.exists(path)) {
 				const raw = await this.app.vault.adapter.read(path);
-				const data: CalendarStoreData = JSON.parse(raw);
+				const data = JSON.parse(raw) as Partial<CalendarStoreData>;
 				if (Array.isArray(data?.items)) {
 					this.items = data.items;
 				}

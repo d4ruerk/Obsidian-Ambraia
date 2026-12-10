@@ -20,7 +20,6 @@ import { CommandPicker, commandsOf, NATIVE_NAV, navLabel } from './ui/navButtons
 import { pickIcon } from './ui/pickers';
 import { brandBadge } from './ui/brands';
 import { PROVIDERS } from './sync/providers';
-import { DEFAULT_SETTINGS } from './settings';
 import { KEY_WARNING, riskConfirm } from './safety';
 
 type BoolKey = { [K in keyof AmbraiaPlugin['settings']]-?: AmbraiaPlugin['settings'][K] extends boolean ? K : never }[keyof AmbraiaPlugin['settings']];
@@ -79,6 +78,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 	private section: SectionId = 'general';
 	private bodyEl: HTMLElement | null = null;
 	private tabsEl: HTMLElement | null = null;
+	private hoverBound = false;
 	/** Re-draws the section currently open (the tab bar stays where it is). */
 	private redraw: () => void = () => this.renderSection();
 
@@ -130,11 +130,20 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 
 	/** Floating tab bar + the open section + the credits row. */
 	display(): void {
+		this.render();
+	}
+
+	private render(): void {
 		if (!this.subscribed) {
 			this.subscribed = true;
 			this.plugin.sync.onChange(() => this.updateStatus());
 		}
 		const el = this.containerEl;
+		if (!this.hoverBound) {
+			this.hoverBound = true;
+			el.addEventListener('mouseenter', () => document.body.addClass('ambraia-settings-hover'));
+			el.addEventListener('mouseleave', () => document.body.removeClass('ambraia-settings-hover'));
+		}
 		el.empty();
 		el.addClass('ambraia-settings', 'ambraia-settings-tabbed');
 		const bar = el.createDiv({ cls: 'ambraia-set-tabs-wrap' });
@@ -160,7 +169,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 				if (next < 0) return;
 				ev.preventDefault();
 				this.openSection(SECTION_IDS[next]);
-				(tabs.querySelector(`[data-section="${SECTION_IDS[next]}"]`) as HTMLElement | null)?.focus();
+				tabs.querySelector<HTMLElement>(`[data-section="${SECTION_IDS[next]}"]`)?.focus();
 			});
 		}
 		this.glider = tabs.createDiv({ cls: 'ambraia-set-tabs-glider', attr: { 'aria-hidden': 'true' } });
@@ -363,7 +372,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		if (!SECTION_IDS.includes(id)) id = 'general';
 		const changed = id !== this.section;
 		this.section = id;
-		if (!this.bodyEl) return this.display();
+		if (!this.bodyEl) return this.render();
 		this.renderSection();
 		if (changed) this.containerEl.scrollTop = 0;
 		const activeTab = this.tabsEl?.querySelector<HTMLElement>(`#ambraia-tab-${id}`);
@@ -431,7 +440,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 					this.s.language = v;
 					setLanguage(v);
 					await this.save();
-					this.display();
+					this.render();
 				});
 			});
 
@@ -464,7 +473,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 					if (!(await confirm(this.app, tx('Ripristinare le impostazioni predefinite?'), tx('Servizi cloud, preferiti, spazi, icone e viste salvate restano come sono.'), tx('Ripristina')))) return;
 					await this.plugin.resetSettings();
 					setLanguage(this.s.language || 'auto');
-					this.display();
+					this.render();
 				}),
 			)
 			.settingEl.addClass('ambraia-set-reset');
@@ -794,15 +803,17 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		} else if (m.status === 'locked') {
 			alert('lock', tx('Dati protetti: inserisci la chiave principale per sbloccarli su questo dispositivo.'), tx('Sblocca'), () => m.openUnlock());
 		} else if (m.problem?.kind === 'root' || (m.status === 'error' && m.statusDetail && (m.statusDetail.includes('eliminata') || m.statusDetail.includes('spostata')))) {
-			alert('folder-sync', tx('La cartella nel cloud è stata rimossa o spostata: puoi ricrearla ora.'), tx('Ricrea e sincronizza'), async () => {
-				if (t.protected) {
-					t.protectedLocked = false;
-					await m.recoverMissingRoot();
-					new EncryptionModal(this.app, this.plugin, m, 'enable', () => this.redraw()).open();
-				} else {
-					await m.recoverMissingRoot();
-					this.redraw();
-				}
+			alert('folder-sync', tx('La cartella nel cloud è stata rimossa o spostata: puoi ricrearla ora.'), tx('Ricrea e sincronizza'), () => {
+				void (async () => {
+					if (t.protected) {
+						t.protectedLocked = false;
+						await m.recoverMissingRoot();
+						new EncryptionModal(this.app, this.plugin, m, 'enable', () => this.redraw()).open();
+					} else {
+						await m.recoverMissingRoot();
+						this.redraw();
+					}
+				})();
 			});
 		}
 		const health = card.createDiv({ cls: 'ambraia-target-health' });
@@ -1074,7 +1085,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 									.onClick(async () => {
 										if (!(await confirm(this.app, tx('Scollegare questo dispositivo?'), tx('Smette di sincronizzare con {0} su questo dispositivo. Nessun file viene cancellato.', m.providerName), tx('Scollega'), true))) return;
 										await this.plugin.sync.remove(m);
-										this.display();
+										this.render();
 									}),
 							);
 						}
@@ -1132,6 +1143,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 	}
 
 	hide() {
+		document.body.removeClass('ambraia-settings-hover');
 		this.gliderObserver?.disconnect();
 		this.gliderObserver = null;
 		this.statusLine = null;
@@ -1495,7 +1507,6 @@ export function renderAiSettings(el: HTMLElement, plugin: AmbraiaPlugin, redraw:
 
 /** “Condivisione” tab. */
 export function renderShareSettings(el: HTMLElement, plugin: AmbraiaPlugin, redraw: () => void) {
-	const s = plugin.settings;
 	const links = group(el, tx('Link condivisi'), tx('Chi riceve il link legge la nota in una pagina web, senza Obsidian e senza account. Il contenuto è cifrato: la chiave sta nella parte del link dopo “#”, che il browser non invia a nessun server.'));
 	groupHelp(links, tx('Link condivisi'), [
 		tx('Il link contiene solo una chiave. Quando qualcuno lo apre, uno dei tuoi dispositivi con Obsidian aperto risponde con la versione attuale della nota, dopo aver controllato profilo, password, scadenza e numero di aperture. Puoi modificarlo o revocarlo in ogni momento.'),

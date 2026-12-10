@@ -6,7 +6,7 @@ import { authUrl, Credentials, DeviceAuth, devicePoll, deviceStart, exchangeCode
 import { builtinApp } from './apps';
 import { AuthError } from './engine';
 import { isDesktopFs, suggestFolders } from './providers/localFolder';
-import { defaultFolder, obsidianHttp, ReformatHooks, SyncManager } from './manager';
+import { defaultFolder, obsidianHttp, SyncManager } from './manager';
 import { generateMasterKey, KeyfileV2, MIN_STRENGTH, strength, WrongKeyError } from './crypto';
 import { brandBadge } from '../ui/brands';
 import { isControlPath } from './devices';

@@ -346,7 +346,7 @@ export default class AmbraiaPlugin extends Plugin {
 		this.imageTools?.unload();
 		this.ribbon?.unload();
 		this.ai?.unload();
-		document.body.removeClasses([...this.bodyClasses(), 'ambraia-hide-native-sync']);
+		document.body.removeClasses([...this.bodyClasses(), 'ambraia-hide-native-sync', 'ambraia-settings-hover']);
 		// stops the sync; if Obsidian is uninstalling Ambraia, its device data is then removed
 		void afterUnload(this);
 	}
@@ -366,7 +366,7 @@ export default class AmbraiaPlugin extends Plugin {
 			stored = (await readBackup(this.app));
 			restored = !!stored;
 		}
-		const data = (stored ?? {}) as Partial<AmbraiaSettings>;
+		const data = stored ?? {};
 		this.settings = { ...DEFAULT_SETTINGS, ...data };
 		for (const k of Object.keys(this.settings)) if (!(k in DEFAULT_SETTINGS) && k !== 'aiKeysFallback' && k !== 'credentialsFallback' && !k.startsWith('sync')) delete (this.settings as unknown as Record<string, unknown>)[k];
 		// defensive copies of nested defaults

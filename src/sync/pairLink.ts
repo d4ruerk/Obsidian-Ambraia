@@ -100,33 +100,17 @@ export interface RelayTransport {
 
 async function defaultRelayHttp(url: string, method: string, body?: string): Promise<string | null> {
 	try {
-		if (typeof requestUrl === 'function') {
-			const r = await requestUrl({
-				url,
-				method,
-				body: body ?? '',
-				headers: {
-					'User-Agent': 'Ambraia/1.1.0 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
-					'X-Firebase': 'no',
-					'X-UnifiedPush': '0',
-				},
-			} as never);
-			return (r as { status: number; text: string }).status >= 200 && (r as { status: number }).status < 300
-				? (r as { text: string }).text
-				: null;
-		}
-		if (typeof fetch === 'function') {
-			const r = await fetch(url, {
-				method,
-				body,
-				headers: {
-					'User-Agent': 'Ambraia/1.1.0 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
-					'X-Firebase': 'no',
-					'X-UnifiedPush': '0',
-				},
-			});
-			return r.ok ? await r.text() : null;
-		}
+		const r = await requestUrl({
+			url,
+			method,
+			body: body ?? '',
+			headers: {
+				'User-Agent': 'Ambraia/1.1.1 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
+				'X-Firebase': 'no',
+				'X-UnifiedPush': '0',
+			},
+		});
+		return r.status >= 200 && r.status < 300 ? r.text : null;
 	} catch {
 		/* offline or relay unreachable */
 	}
@@ -291,7 +275,7 @@ export function parsePairPayload(rawInput: string): ParsedPairLink | null {
 export class PairLinkSession {
 	consumed = false;
 	closed = false;
-	private timer: ReturnType<typeof setInterval> | null = null;
+	private timer: number | null = null;
 	private checking = false;
 
 	constructor(
@@ -431,7 +415,7 @@ export class PairLinkSession {
 
 	startPolling(onTransferred: (deviceName: string) => void, onExpired?: () => void, intervalMs = 2000) {
 		this.stopPolling();
-		this.timer = setInterval(() => {
+		this.timer = window.setInterval(() => {
 			if (this.expired) {
 				this.close();
 				onExpired?.();
@@ -445,7 +429,7 @@ export class PairLinkSession {
 
 	stopPolling() {
 		if (this.timer) {
-			clearInterval(this.timer);
+			window.clearInterval(this.timer);
 			this.timer = null;
 		}
 	}
@@ -591,7 +575,7 @@ export class PairRedeemSession {
 				grant = hit;
 				break;
 			}
-			await new Promise((r) => setTimeout(r, every));
+			await new Promise((r) => window.setTimeout(r, every));
 		}
 
 		if (!grant) throw new Error('grant-timeout');

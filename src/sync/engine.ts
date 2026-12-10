@@ -330,13 +330,14 @@ export class SyncEngine {
 			this.report.retry.push(a.path); // the user is typing: next cycle
 			return;
 		}
-		const hash = md5(result);
+		const bytes = result;
+		const hash = md5(bytes);
 		if (hash !== localHash) {
 			// local first: if the upload fails, the next cycle merges again from here (nothing lost)
 			await this.vaultLock(async () => {
-				const sha = await crypto.subtle.digest('SHA-256', new Uint8Array(result!)).then((h) => Array.from(new Uint8Array(h), (x) => x.toString(16).padStart(2, '0')).join(''));
+				const sha = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes)).then((h) => Array.from(new Uint8Array(h), (x) => x.toString(16).padStart(2, '0')).join(''));
 				this.opts.onLocalWrite?.(a.path, sha);
-				await this.local.write(a.path, result!);
+				await this.local.write(a.path, bytes);
 			});
 		}
 		let rev = a.remote.rev;

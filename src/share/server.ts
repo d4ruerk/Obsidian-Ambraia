@@ -118,7 +118,7 @@ export class LiveServer {
 		const profile = rec.profiles.find((p) => proofMatches(unb64u(p.k1)!, req)) ?? null;
 		if (req.op === 'save' && profile) {
 			// one device applies a change: the others see the answer already given and stay quiet
-			await new Promise((r) => setTimeout(r, this.host.saveDelay?.() ?? 300 + Math.random() * 2500));
+			await new Promise((r) => window.setTimeout(r, this.host.saveDelay?.() ?? 300 + Math.random() * 2500));
 			try {
 				const since = String(Math.floor(Date.now() / 1000) - 600);
 				if ((await relay.poll([req.replyTopic], since)).length) return;

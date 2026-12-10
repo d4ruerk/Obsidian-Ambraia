@@ -27,7 +27,7 @@ describe.skipIf(!code)('release build', () => {
 		const Plugin = module.exports.default ?? module.exports;
 		expect(typeof Plugin).toBe('function');
 		const app = new FakeApp();
-		const plugin = new Plugin(app, { id: 'ambraia', name: 'Ambraia', version: '1.1.0', dir: '.obsidian/plugins/ambraia' });
+		const plugin = new Plugin(app, { id: 'ambraia', name: 'Ambraia', version: '1.1.1', dir: '.obsidian/plugins/ambraia' });
 		await plugin.onload();
 		await app.workspace.fireLayoutReady();
 		expect(Array.isArray(plugin.settings.syncTargets)).toBe(true);
@@ -56,8 +56,8 @@ describe('store review (1.0.1)', () => {
 		const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 		const mf = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
 		expect(pkg.license).toBe('GPL-3.0');
-		expect(pkg.version).toBe('1.1.0');
-		expect(mf.version).toBe('1.1.0');
+		expect(pkg.version).toBe('1.1.1');
+		expect(mf.version).toBe('1.1.1');
 		expect(mf.isDesktopOnly).toBe(false);
 		for (const doc of ['LICENSE', 'PRIVACY.md', 'LEGAL.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md']) {
 			expect(fs.existsSync(doc), doc).toBe(true);
