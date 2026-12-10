@@ -1,3 +1,5 @@
+import type { VfsState } from './vfs';
+
 export interface LocalEntry {
 	path: string;
 	isFolder: boolean;
@@ -82,6 +84,8 @@ export interface RemoteAPI {
 	trash(id: string): Promise<void>;
 	/** Recursive delete of a folder, when trash() refuses non-empty folders. */
 	trashTree?(id: string): Promise<void>;
+	/** Permanent delete bypassing cloud trash (used after one-way migration to encrypted mode). */
+	permanentDelete?(id: string): Promise<void>;
 	download(id: string): Promise<ArrayBuffer>;
 	/** Storage used / available on the account (null = unknown or unlimited). */
 	space?(): Promise<Space | null>;
@@ -90,6 +94,8 @@ export interface RemoteAPI {
 	 * "Ambraia/Notes"), so that a new device joins an existing folder instead of making a twin.
 	 */
 	vaultFolders?(): Promise<string[]>;
+	/** Subfolders directly inside `parentPath` (full normalized paths) for cloud folder picking. */
+	listFolders?(parentPath?: string): Promise<string[]>;
 }
 
 export interface Space {
@@ -100,8 +106,16 @@ export interface Space {
 export interface BaseEntry {
 	id: string;
 	isFolder: boolean;
-	/** MD5 of the local (plaintext) content at the last sync. */
+	/** MD5 of the local (plaintext) content at the last sync (plain mode). */
 	md5?: string;
+	/** SHA-256 of the local (plaintext) content at the last sync. */
+	sha256?: string;
+	/** Stable VFS node id (protected mode). */
+	nodeId?: string;
+	/** Remote blob id (protected mode). */
+	blobId?: string;
+	/** Remote bucket folder (protected mode). */
+	bucket?: string;
 	/** Remote version tag at the last sync. */
 	rev?: string;
 	mtime?: number;
@@ -125,6 +139,8 @@ export interface SyncState {
 	base: Record<string, BaseEntry>;
 	pendingRenames: PendingRename[];
 	lastSync: number;
+	/** Protected VFS state (when target.protected is true). */
+	vfs?: VfsState;
 }
 
 export const emptyState = (vaultKey: string): SyncState => ({

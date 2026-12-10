@@ -9,7 +9,7 @@ installDomShim();
 
 const m = (s: string) => (moment as any)(s, 'YYYY-MM-DD');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.0.0', dir: '.obsidian/plugins/ambraia' };
+const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.1.0', dir: '.obsidian/plugins/ambraia' };
 let AmbraiaPlugin: any;
 beforeAll(async () => {
 	AmbraiaPlugin = (await import('../src/main')).default;
@@ -213,6 +213,30 @@ describe('calendar in the plugin', () => {
 		(view.contentEl.querySelector(`[data-date="${day}"]`) as HTMLElement).click();
 		await sleep(5);
 		expect(app.workspace.getActiveFile()?.path).toBe(`Diario/${day}.md`);
+	});
+
+	it('month popover centers "Oggi" in the footer grid under the middle column', async () => {
+		const { app, plugin } = await setup();
+		await plugin.activateCalendar();
+		const view = app.workspace.getLeavesOfType('ambraia-calendar')[0].view;
+		const titleBtn = view.contentEl.querySelector('.ambraia-calv-month') as HTMLElement;
+		expect(titleBtn).not.toBeNull();
+		titleBtn.click();
+		await sleep(5);
+		const pop = view.contentEl.querySelector('.ambraia-calv-pop');
+		expect(pop).not.toBeNull();
+		const foot = pop!.querySelector('.ambraia-calv-pop-foot');
+		expect(foot).not.toBeNull();
+		const children = Array.from(foot!.children);
+		expect(children.length).toBe(3);
+		expect(children[0].classList.contains('ambraia-calv-pop-foot-spacer')).toBe(true);
+		expect(children[1].classList.contains('ambraia-calv-pop-today')).toBe(true);
+		expect(children[2].classList.contains('ambraia-calv-pop-help')).toBe(true);
+		const todayBtn = children[1] as HTMLElement;
+		expect(todayBtn.textContent?.trim()).toBe('Oggi');
+		todayBtn.click();
+		await sleep(5);
+		expect(view.contentEl.querySelector('.ambraia-calv-pop')).toBeNull();
 	});
 
 	it('get_daily_note tool reports tasks even when the calendar hides them', async () => {

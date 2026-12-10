@@ -402,6 +402,10 @@ export class Plugin extends Component {
 	registerMarkdownCodeBlockProcessor(lang: string, f: any) {
 		this.codeBlocks.set(lang, f);
 	}
+	protocolHandlers = new Map<string, (params: Record<string, string>) => unknown>();
+	registerObsidianProtocolHandler(action: string, cb: (params: Record<string, string>) => unknown) {
+		this.protocolHandlers.set(action, cb);
+	}
 	registerMarkdownPostProcessor() {}
 }
 

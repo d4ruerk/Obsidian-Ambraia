@@ -1,190 +1,207 @@
+import fs from 'fs';
 import { describe, it, expect } from 'vitest';
-import { ALGS, Cipher, createKeyfile, generateMasterKey, keyMatches, parseKeyfile, rewrapKeyfile, strength, newPairCode, normalizePairCode, formatPairCode, sealWithCode, openWithCode, unlockKeyfile, WrongKeyError, KEYFILE } from '../src/sync/crypto';
-import { EncryptionStateError, SecureRemote, readKeyfile, writeKeyfile } from '../src/sync/secureRemote';
-import { IntegrityError, SyncEngine } from '../src/sync/engine';
-import { emptyState } from '../src/sync/types';
-import { FakeDrive, FakeLocal } from './app-fake';
+import {
+	createVaultKeyfileV2,
+	decryptBlobV2,
+	decryptIndexRecordV2,
+	deriveBucketNames,
+	deriveMetaDirName,
+	encryptBlobV2,
+	encryptIndexRecordV2,
+	generateMasterKey,
+	KEYFILE_V2,
+	openWithKey,
+	padmeSize,
+	parseKeyfileV2,
+	randomHex,
+	rewrapVaultKeyfileV2,
+	sealWithKey,
+	sha256Hex,
+	signHmac512,
+	strength,
+	unlockVaultKeyfileV2,
+	verifyHmac512,
+	WrongKeyError,
+} from '../src/sync/crypto';
+import { EncryptionStateError, PlainGuardRemote, readKeyfileV2, VfsRemoteStorage, writeKeyfileV2 } from '../src/sync/secureRemote';
+import { IntegrityError } from '../src/sync/engine';
+import { FakeDrive } from './app-fake';
 
 const te = new TextEncoder();
-const buf = (s: string) => te.encode(s).buffer as ArrayBuffer;
-const str = (b: ArrayBuffer) => new TextDecoder().decode(b);
 const dek = () => crypto.getRandomValues(new Uint8Array(32));
+const FAST_KDF = { type: 'argon2id' as const, m: 8192, t: 1, p: 1 };
 
-describe('content encryption', () => {
-	for (const alg of ALGS) {
-		it(`${alg}: round trip, random nonce, tamper detection`, async () => {
-			const c = new Cipher(dek(), alg, true);
-			for (const size of [0, 1, 15, 16, 17, 1000, 70_000]) {
-				const data = crypto.getRandomValues(new Uint8Array(Math.min(size, 65536)));
-				const big = new Uint8Array(size);
-				for (let i = 0; i < size; i += 65536) big.set(data.subarray(0, Math.min(65536, size - i)), i);
-				const e1 = await c.encrypt(big.buffer);
-				const e2 = await c.encrypt(big.buffer);
-				expect(new Uint8Array(e1)).not.toEqual(new Uint8Array(e2));
-				expect(new Uint8Array(await c.decrypt(e1))).toEqual(big);
-				// flip one bit anywhere -> rejected
-				for (const pos of [0, 5, Math.floor(e1.byteLength / 2), e1.byteLength - 1]) {
-					const t = new Uint8Array(e1.slice(0));
-					t[pos] ^= 1;
-					await expect(c.decrypt(t.buffer)).rejects.toBeInstanceOf(IntegrityError);
-				}
-				// truncation -> rejected
-				await expect(c.decrypt(e1.slice(0, e1.byteLength - 1))).rejects.toBeInstanceOf(IntegrityError);
-			}
-		});
-
-		it(`${alg}: another key cannot decrypt`, async () => {
-			const a = new Cipher(dek(), alg, true);
-			const b = new Cipher(dek(), alg, true);
-			await expect(b.decrypt(await a.encrypt(buf('secret')))).rejects.toBeInstanceOf(IntegrityError);
-		});
-	}
-
-	it('decrypts files written with any algorithm (header identifies it)', async () => {
+describe('Crypto v2: ABX2 blobs, Padmé padding, key commitment & AAD', () => {
+	it('round-trips ABX2 blobs across sizes with random nonces and Padmé size hiding', async () => {
 		const k = dek();
-		const w = new Cipher(k, 'xchacha20', true);
-		const r = new Cipher(k, 'aes-gcm', true);
-		expect(str(await r.decrypt(await w.encrypt(buf('mixed'))))).toBe('mixed');
+		const vaultId = randomHex(16);
+		for (const size of [0, 1, 15, 16, 17, 1000, 70_000]) {
+			const data = crypto.getRandomValues(new Uint8Array(Math.min(size, 65536)));
+			const big = new Uint8Array(size);
+			for (let i = 0; i < size; i += 65536) big.set(data.subarray(0, Math.min(65536, size - i)), i);
+			const meta = {
+				nodeId: 'node-1',
+				path: 'Cartella/Nota Segreta.md',
+				mtime: 1765378000000,
+				sha256: await sha256Hex(big),
+				parentBlob: null,
+			};
+			const e1 = await encryptBlobV2(k, vaultId, meta, big.buffer);
+			const e2 = await encryptBlobV2(k, vaultId, meta, big.buffer);
+			expect(e1.objectId).not.toBe(e2.objectId);
+			expect(new Uint8Array(e1.data)).not.toEqual(new Uint8Array(e2.data));
+			// Header (110) + Poly1305 tag (16) + Padmé-padded plaintext
+			expect(e1.data.byteLength).toBeGreaterThanOrEqual(110 + 16 + 4096);
+			if (size < 3000) {
+				// Short notes of different exact byte lengths produce identical 4 KiB padded size
+				expect(e1.data.byteLength).toBe(110 + 16 + 4096);
+			}
+
+			const dec = await decryptBlobV2(k, vaultId, e1.data, e1.objectId);
+			expect(dec.objectId).toBe(e1.objectId);
+			expect(dec.meta).toEqual(meta);
+			expect(new Uint8Array(dec.content)).toEqual(big);
+
+			// Flip any bit -> IntegrityError
+			for (const pos of [0, 4, 10, 40, 80, Math.floor(e1.data.byteLength / 2), e1.data.byteLength - 1]) {
+				const tampered = new Uint8Array(e1.data.slice(0));
+				tampered[pos] ^= 1;
+				await expect(decryptBlobV2(k, vaultId, tampered.buffer, e1.objectId)).rejects.toBeInstanceOf(IntegrityError);
+			}
+			// Truncated -> IntegrityError
+			await expect(decryptBlobV2(k, vaultId, e1.data.slice(0, e1.data.byteLength - 1), e1.objectId)).rejects.toBeInstanceOf(IntegrityError);
+		}
+	});
+
+	it('detects AAD swap attacks (wrong objectId or wrong vaultId) and wrong key commitment', async () => {
+		const k = dek();
+		const otherKey = dek();
+		const vaultA = randomHex(16);
+		const vaultB = randomHex(16);
+		const meta = { nodeId: 'n1', path: 'a.md', mtime: 1000, sha256: await sha256Hex('hi'), parentBlob: null };
+		const enc = await encryptBlobV2(k, vaultA, meta, te.encode('hi').buffer);
+
+		// Renaming the blob file on the cloud must fail expectedObjectId check
+		await expect(decryptBlobV2(k, vaultA, enc.data, randomHex(16))).rejects.toBeInstanceOf(IntegrityError);
+		// Moving blob into another vault must fail AAD check
+		await expect(decryptBlobV2(k, vaultB, enc.data, enc.objectId)).rejects.toBeInstanceOf(IntegrityError);
+		// Another key fails key commitment check
+		await expect(decryptBlobV2(otherKey, vaultA, enc.data, enc.objectId)).rejects.toBeInstanceOf(IntegrityError);
+	});
+
+	it('Padmé padding buckets grow sub-linearly and never shrink', () => {
+		expect(padmeSize(0)).toBe(4096);
+		expect(padmeSize(10)).toBe(4096);
+		expect(padmeSize(4096)).toBe(4096);
+		expect(padmeSize(4097)).toBe(8192);
+		for (const n of [65536, 65537, 100_000, 1_000_000]) {
+			const p = padmeSize(n);
+			expect(p).toBeGreaterThanOrEqual(n);
+			expect(p / n).toBeLessThanOrEqual(1.15);
+		}
+	});
+
+	it('index records and sealed records round-trip and reject tampering', async () => {
+		const k = dek();
+		const vaultId = randomHex(16);
+		const rec = { v: 2, deltaId: 'd1', ops: [{ nodeId: 'n1', path: 'Note.md' }] };
+		const buf = await encryptIndexRecordV2(k, vaultId, 'dlt_1.abx', rec);
+		expect(await decryptIndexRecordV2(k, vaultId, 'dlt_1.abx', buf)).toEqual(rec);
+		await expect(decryptIndexRecordV2(k, vaultId, 'dlt_2.abx', buf)).rejects.toBeInstanceOf(IntegrityError);
+
+		const sealed = await sealWithKey(k, { hello: 'world' }, 'aad-1');
+		expect(sealed.v).toBe(2);
+		expect(await openWithKey(k, sealed, 'aad-1')).toEqual({ hello: 'world' });
+		expect(await openWithKey(k, sealed, 'aad-2')).toBeNull();
+	});
+
+	it('HMAC-SHA-512 authenticates canonical JSON without P-256', async () => {
+		const k = dek();
+		const sig = await signHmac512(k, { b: 2, a: 1 });
+		expect(await verifyHmac512(k, { a: 1, b: 2 }, sig)).toBe(true);
+		expect(await verifyHmac512(k, { a: 1, b: 3 }, sig)).toBe(false);
+		expect(await verifyHmac512(dek(), { a: 1, b: 2 }, sig)).toBe(false);
+
+		const cryptoSrc = fs.readFileSync('src/sync/crypto.ts', 'utf8');
+		const devicesSrc = fs.readFileSync('src/sync/devices.ts', 'utf8');
+		expect(cryptoSrc).not.toMatch(/P-256|ECDH|ECDSA/);
+		expect(devicesSrc).not.toMatch(/P-256|ECDH|ECDSA/);
 	});
 });
 
-describe('name encryption', () => {
-	it('is deterministic, reversible, file-system safe and hides the name', async () => {
-		const c = new Cipher(dek(), 'aes-gcm', true);
-		for (const n of ['a.md', 'Perché è così.md', '日本語 ノート.md', 'x'.repeat(120), '.hidden', 'CON']) {
-			const e = await c.encName(n);
-			expect(e).toBe(await new Cipher((c as any).dek, 'aes-gcm', true).encName(n));
-			expect(e).toMatch(/^[a-z2-7]+$/);
-			expect(e).not.toContain(n.slice(0, 3).toLowerCase() === 'con' ? 'zzzz' : n);
-			expect(await c.decName(e)).toBe(n);
-		}
-		expect(await c.encName('a.md')).not.toBe(await c.encName('b.md'));
+describe('Crypto v2: Keyfile v2 (.ambraia-vault.json) & Master Key', () => {
+	it('creates, parses, unlocks and rewraps without re-uploading files', async () => {
+		const { keyfile, dek: k } = await createVaultKeyfileV2('una chiave principale lunga 2026!', { kdf: FAST_KDF });
+		expect(keyfile.format).toBe('ambraia-vault');
+		expect(keyfile.v).toBe(2);
+		expect(keyfile.lockedProtected).toBe(true);
+		const parsed = parseKeyfileV2(JSON.stringify(keyfile));
+		expect(await unlockVaultKeyfileV2(parsed, 'una chiave principale lunga 2026!')).toEqual(k);
+		await expect(unlockVaultKeyfileV2(parsed, 'chiave sbagliata 2026!')).rejects.toBeInstanceOf(WrongKeyError);
+
+		const next = await rewrapVaultKeyfileV2(parsed, k, 'nuova chiave principale 2027!');
+		expect(next.vaultId).toBe(parsed.vaultId);
+		expect(next.kid).toBe(parsed.kid);
+		expect(next.salt).not.toBe(parsed.salt);
+		expect(await unlockVaultKeyfileV2(next, 'nuova chiave principale 2027!')).toEqual(k);
+		await expect(unlockVaultKeyfileV2(next, 'una chiave principale lunga 2026!')).rejects.toBeInstanceOf(WrongKeyError);
 	});
 
-	it('rejects names not produced by this key', async () => {
-		const c = new Cipher(dek(), 'aes-gcm', true);
-		const other = new Cipher(dek(), 'aes-gcm', true);
-		expect(await c.decName(await other.encName('a.md'))).toBeNull();
-		expect(await c.decName('notes.md')).toBeNull();
-		expect(await c.decName(KEYFILE)).toBeNull();
+	it('rejects tampered keyfile parameters (AAD / commitment / bounds)', async () => {
+		const { keyfile } = await createVaultKeyfileV2('una chiave principale lunga 2026!', { kdf: FAST_KDF });
+		await expect(unlockVaultKeyfileV2({ ...keyfile, vaultId: randomHex(16) }, 'una chiave principale lunga 2026!')).rejects.toBeInstanceOf(WrongKeyError);
+		await expect(unlockVaultKeyfileV2({ ...keyfile, kdf: { ...FAST_KDF, m: 8193 } }, 'una chiave principale lunga 2026!')).rejects.toBeInstanceOf(WrongKeyError);
+		expect(() => parseKeyfileV2(JSON.stringify({ ...keyfile, lockedProtected: false }))).toThrow();
+		expect(() => parseKeyfileV2(JSON.stringify({ ...keyfile, kdf: { type: 'argon2id', m: 100, t: 1, p: 1 } }))).toThrow();
+		expect(() => parseKeyfileV2('not json')).toThrow();
 	});
 
-	it('keeps names readable when name encryption is off', async () => {
-		const c = new Cipher(dek(), 'aes-gcm', false);
-		expect(await c.encName('a.md')).toBe('a.md');
-		expect(await c.decName('a.md')).toBe('a.md');
-	});
-});
-
-describe('key file and master key', () => {
-	it('unlocks only with the right password (argon2id and pbkdf2)', async () => {
-		for (const kdf of ['pbkdf2', 'argon2id'] as const) {
-			const { keyfile, dek: k } = await createKeyfile('a long enough master key!', 'xchacha20', true, kdf);
-			const parsed = parseKeyfile(JSON.stringify(keyfile));
-			expect(await unlockKeyfile(parsed, 'a long enough master key!')).toEqual(k);
-			await expect(unlockKeyfile(parsed, 'a long enough master key?')).rejects.toBeInstanceOf(WrongKeyError);
-			expect(await keyMatches(parsed, k)).toBe(true);
-			expect(await keyMatches(parsed, dek())).toBe(false);
-		}
-	}, 30_000);
-
-	it('detects edits of the key file parameters', async () => {
-		const { keyfile } = await createKeyfile('a long enough master key!', 'aes-gcm', true, 'pbkdf2');
-		await expect(unlockKeyfile({ ...keyfile, alg: 'xchacha20' }, 'a long enough master key!')).rejects.toBeInstanceOf(WrongKeyError);
-		await expect(unlockKeyfile({ ...keyfile, names: false }, 'a long enough master key!')).rejects.toBeInstanceOf(WrongKeyError);
-		expect(() => parseKeyfile('{"format":"ambraia-crypt","v":1,"alg":"rot13"}')).toThrow();
-		expect(() => parseKeyfile(JSON.stringify({ ...keyfile, kdf: { type: 'pbkdf2', i: 10 } }))).toThrow();
-		expect(() => parseKeyfile('not json')).toThrow();
-	});
-
-	it('changing the master key keeps the data key', async () => {
-		const { keyfile, dek: k } = await createKeyfile('first master key 123!', 'aes-gcm', true, 'pbkdf2');
-		const next = await rewrapKeyfile(keyfile, k, 'second master key 456!');
-		expect(next.kid).toBe(keyfile.kid);
-		expect(next.salt).not.toBe(keyfile.salt);
-		expect(await unlockKeyfile(next, 'second master key 456!')).toEqual(k);
-		await expect(unlockKeyfile(next, 'first master key 123!')).rejects.toBeInstanceOf(WrongKeyError);
-	});
-
-	it('generated keys are strong and unique; strength meter', () => {
+	it('generated keys are strong and unique', () => {
 		const a = generateMasterKey();
 		expect(a).toMatch(/^[A-Z2-7]{5}(-[A-Z2-7]{5}){4}$/);
 		expect(generateMasterKey()).not.toBe(a);
 		expect(strength(a)).toBeGreaterThanOrEqual(3);
 		expect(strength('password')).toBeLessThan(2);
 		expect(strength('')).toBe(0);
-		expect(strength('Tr0ub4dor&3-horse-staple')).toBeGreaterThanOrEqual(3);
-	});
-
-	it('one-time pairing codes: 8 characters, forgiving input, open only with the right code', async () => {
-		const c = newPairCode();
-		expect(c).toMatch(/^[0-9A-HJKMNP-TV-Z]{8}$/);
-		expect(normalizePairCode(formatPairCode(c).toLowerCase())).toBe(c);
-		expect(normalizePairCode('7k3m-9qxo')).toBe('7K3M9QX0');
-		expect(normalizePairCode('ABC')).toBeNull();
-		expect(normalizePairCode('ABCD-EFGU')).toBeNull();
-		const { record } = await sealWithCode(c, { folder: 'Ambraia/Vault', provider: 'dropbox' }, 'offer-1.json');
-		expect(JSON.stringify(record)).not.toContain('Vault');
-		expect((await openWithCode(c, record, 'offer-1.json'))?.data).toEqual({ folder: 'Ambraia/Vault', provider: 'dropbox' });
-		expect(await openWithCode(c === 'AAAAAAAA' ? 'BBBBBBBB' : 'AAAAAAAA', record, 'offer-1.json')).toBeNull();
-		expect(await openWithCode(c, record, 'offer-2.json')).toBeNull(); // bound to its file name
 	});
 });
 
-describe('secure remote', () => {
-	const setup = async (alg: 'aes-gcm' | 'xchacha20' = 'aes-gcm') => {
+describe('VfsRemoteStorage & PlainGuardRemote', () => {
+	it('stores only opaque random buckets & blobs and blocks if keyfile is missing/tampered', async () => {
 		const drive = new FakeDrive('feed');
 		const inner = drive.api();
-		const { keyfile, dek: k } = await createKeyfile('a long enough master key!', alg, true, 'pbkdf2');
+		const { keyfile, dek: k } = await createVaultKeyfileV2('master key for vfs test!', { kdf: FAST_KDF });
 		const root = await inner.createRoot();
-		const kf = await writeKeyfile(inner, root.id, keyfile);
-		return { drive, inner, keyfile, k, root, kf };
-	};
+		const kf = await writeKeyfileV2(inner, root.id, keyfile);
 
-	it('the cloud never sees names or contents', async () => {
-		const { drive, inner, k, kf } = await setup();
-		const remote = new SecureRemote(inner, new Cipher(k, 'aes-gcm', true), kf.rev);
-		const local = new FakeLocal();
-		local.put('Diario/Segreto.md', 'il mio segreto');
-		await new SyncEngine(emptyState('Vault'), local, remote, { maxFileSize: 1e8 }).run(new Set(['Diario/Segreto.md']), true);
-		const raw = [...drive.files.values()].filter((f) => !f.root && f.name !== KEYFILE);
-		expect(raw.length).toBe(2);
-		for (const f of raw) {
-			expect(f.name).not.toMatch(/Diario|Segreto/);
-			if (f.data) expect(str(f.data)).not.toContain('segreto');
+		// Plain device refuses protected folder
+		await expect(new PlainGuardRemote(inner).listAll(root.id)).rejects.toMatchObject({ kind: 'remote-encrypted' });
+
+		const storage = new VfsRemoteStorage(inner, k, keyfile, true, kf.rev);
+		storage.rootId = root.id;
+		const buckets = await deriveBucketNames(k, keyfile.vaultId, 16);
+		const metaDir = await deriveMetaDirName(k, keyfile.vaultId);
+		expect(buckets.every((b) => /^d_[a-f0-9]{12}$/.test(b))).toBe(true);
+		expect(metaDir).toMatch(/^m_[a-f0-9]{12}$/);
+
+		const up = await storage.uploadBlob(
+			{ nodeId: 'n1', path: 'Segreti/Diario.md', mtime: 1234, sha256: await sha256Hex('contenuto segreto'), parentBlob: null },
+			te.encode('contenuto segreto').buffer,
+		);
+		expect(up.objectId).toMatch(/^[a-f0-9]{32}$/);
+		const rawFiles = [...drive.files.values()].filter((f) => !f.root && f.name !== KEYFILE_V2);
+		for (const f of rawFiles) {
+			expect(f.name).not.toMatch(/Segreti|Diario/);
+			if (f.data) expect(new TextDecoder().decode(f.data)).not.toContain('contenuto segreto');
 		}
-	});
 
-	it('a tampered file is reported, never written locally, not retried forever', async () => {
-		const { drive, inner, k, kf } = await setup('xchacha20');
-		const mk = () => new SecureRemote(inner, new Cipher(k, 'xchacha20', true), kf.rev);
-		const A = new FakeLocal();
-		A.put('a.md', 'original');
-		await new SyncEngine(emptyState('Vault'), A, mk(), { maxFileSize: 1e8 }).run(new Set(['a.md']), true);
-		const f = [...drive.files.values()].find((x) => !x.isFolder && !x.root && x.name !== KEYFILE)!;
-		const t = new Uint8Array(f.data!);
-		t[t.length - 3] ^= 0xff;
-		const B = new FakeLocal();
-		const r = await new SyncEngine(emptyState('Vault'), B, mk(), { maxFileSize: 1e8 }).run(new Set(), true);
-		expect(r.errors.length).toBe(1);
-		expect(r.retry).toEqual([]);
-		expect(B.get('a.md')).toBeUndefined();
-	});
+		const inv = await storage.scanInventory(root.id);
+		expect(inv.blobs.has(up.objectId)).toBe(true);
+		expect(await readKeyfileV2(inner, root.id)).not.toBeNull();
 
-	it('plain device refuses an encrypted folder; encrypted device notices key changes or removal', async () => {
-		const { drive, inner, keyfile, k, root, kf } = await setup();
-		await expect(new SecureRemote(inner, null).listAll(root.id)).rejects.toMatchObject({ kind: 'remote-encrypted' });
-		const sec = new SecureRemote(inner, new Cipher(k, 'aes-gcm', true), kf.rev);
-		await sec.listAll(root.id);
-		const r = await readKeyfile(inner, root.id);
-		await writeKeyfile(inner, root.id, await rewrapKeyfile(keyfile, k, 'another long master key!'), r!.file);
-		await expect(sec.listAll(root.id)).rejects.toMatchObject({ kind: 'keyfile-changed' });
-		// change feed path
-		const sec2 = new SecureRemote(inner, new Cipher(k, 'aes-gcm', true), (await readKeyfile(inner, root.id))!.file.rev);
-		sec2.bind(root.id, (await readKeyfile(inner, root.id))!.file.id);
-		const token = await sec2.changes!.start();
-		drive.remoteTrash(KEYFILE);
-		await expect(sec2.changes!.list(token)).rejects.toBeInstanceOf(EncryptionStateError);
-		await expect(sec2.listAll(root.id)).rejects.toMatchObject({ kind: 'keyfile-missing' });
+		// Removing keyfile triggers irreversible keyfile-missing-tamper error
+		drive.remoteTrash(KEYFILE_V2);
+		await expect(storage.scanInventory(root.id)).rejects.toBeInstanceOf(EncryptionStateError);
+		await expect(storage.scanInventory(root.id)).rejects.toMatchObject({ kind: 'keyfile-missing-tamper' });
 	});
 });

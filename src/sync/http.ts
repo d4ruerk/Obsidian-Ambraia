@@ -55,10 +55,26 @@ export function classifyResponse(res: { status: number; text?: string }): 'quota
 export interface ApiOptions {
 	label: string;
 	retries?: number;
+	/** Explicit request timeout in ms (default 20s for metadata, 60s when body/download is large). */
+	timeoutMs?: number;
 	/** Extra "rate limited" detection (e.g. Drive's 403 rateLimitExceeded). */
 	isRateLimited?: (res: HttpResponse) => boolean;
 	/** Extracts a readable message from an error body. */
 	message?: (res: HttpResponse) => string | undefined;
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new NetworkError(`${label}: request timeout (${ms}ms)`)), ms);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
 }
 
 /**
@@ -72,6 +88,7 @@ export async function apiRequest(
 	o: ApiOptions,
 ): Promise<HttpResponse> {
 	const retries = o.retries ?? 4;
+	const timeoutMs = o.timeoutMs ?? (req.body instanceof ArrayBuffer || /alt=media|download/i.test(req.url) ? 60_000 : 20_000);
 	let attempt = 0;
 	let netFails = 0;
 	let forced = false;
@@ -80,12 +97,13 @@ export async function apiRequest(
 		if (getToken) headers.Authorization = `Bearer ${await getToken(forced)}`;
 		let res: HttpResponse;
 		try {
-			res = await http({ ...req, headers });
+			res = await withTimeout(http({ ...req, headers }), timeoutMs, o.label);
 		} catch (e) {
 			if (netFails++ < 1) {
 				await sleep(800);
 				continue;
 			}
+			if (e instanceof NetworkError) throw e;
 			throw new NetworkError(redact(String((e as Error)?.message ?? e)));
 		}
 		if (res.status >= 200 && res.status < 300) return res;

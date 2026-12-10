@@ -45,7 +45,9 @@ export class GoogleDrive implements RemoteAPI {
 		private token: (force?: boolean) => Promise<string>,
 		private key: string,
 		private retries = 4,
-	) {}
+	) {
+		this.key = (key || 'Ambraia').trim().replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+	}
 
 	private req(r: HttpRequest): Promise<HttpResponse> {
 		return apiRequest(this.http, this.token, r, {
@@ -73,18 +75,64 @@ export class GoogleDrive implements RemoteAPI {
 	async findRoot(): Promise<RemoteFile | null> {
 		const r = await this.query<{ files: DriveFile[] }>(`appProperties has { key='${ROOT_PROP}' and value='${esc(this.key)}' } and mimeType='${FOLDER}' and trashed=false`, '&pageSize=10&orderBy=createdTime');
 		const files = r.files ?? [];
-		if (!files.length) return null;
-		// Drive allows two folders with the same name: two devices that created the folder at the
-		// same moment (or an older version) leave twins. They are folded into the oldest one.
-		if (files.length > 1 || !this.tidied) await this.tidy(files);
-		return toRemote(files[0]);
+		if (files.length > 0) {
+			if (files.length > 1 || !this.tidied) await this.tidy(files);
+			return toRemote(files[0]);
+		}
+
+		// Fallback: search path hierarchy in case folder was created without appProperties or externally
+		const segs = this.key.split('/').filter(Boolean);
+		if (!segs.length) return null;
+		let parent = 'root';
+		let found: DriveFile | null = null;
+		for (let i = 0; i < segs.length; i++) {
+			const name = segs[i];
+			const isLeaf = i === segs.length - 1;
+			const res = await this.query<{ files: DriveFile[] }>(`name='${esc(name)}' and '${esc(parent)}' in parents and mimeType='${FOLDER}' and trashed=false`, '&pageSize=10&orderBy=createdTime');
+			const match = res.files ?? [];
+			if (!match.length) return null;
+			if (match.length > 1) await this.tidy(match);
+			parent = match[0].id;
+			if (isLeaf) {
+				found = match[0];
+				if (found.appProperties?.[ROOT_PROP] !== this.key) {
+					try {
+						await this.json({
+							url: `${API}/files/${enc(parent)}`,
+							method: 'PATCH',
+							contentType: 'application/json',
+							body: JSON.stringify({ appProperties: { [ROOT_PROP]: this.key } }),
+						});
+					} catch {
+						/* best effort */
+					}
+				}
+			}
+		}
+		return found ? toRemote(found) : null;
 	}
 
 	/** Folds twin vault folders (and twin parent folders such as "Ambraia") into the oldest one. */
 	private async tidy(roots: DriveFile[]) {
 		this.tidied = true;
 		const main = roots[0];
-		for (const twin of roots.slice(1)) {
+		const parentId = main.parents?.[0];
+		// Also find any twin folder with the same name under the same parent that lacks appProperties
+		const allRoots = [...roots];
+		if (parentId) {
+			try {
+				const sameNamed = await this.query<{ files: DriveFile[] }>(
+					`name='${esc(main.name)}' and '${esc(parentId)}' in parents and mimeType='${FOLDER}' and trashed=false`,
+					'&pageSize=20&orderBy=createdTime',
+				);
+				for (const f of sameNamed.files ?? []) {
+					if (!allRoots.some((r) => r.id === f.id)) allRoots.push(f);
+				}
+			} catch {
+				/* best effort */
+			}
+		}
+		for (const twin of allRoots.slice(1)) {
 			let page: string | undefined;
 			do {
 				const r = await this.query<{ files: DriveFile[]; nextPageToken?: string }>(`'${esc(twin.id)}' in parents and trashed=false`, `&pageSize=1000${page ? `&pageToken=${enc(page)}` : ''}`);
@@ -98,7 +146,6 @@ export class GoogleDrive implements RemoteAPI {
 			if (tp && tp !== main.parents?.[0] && this.key.split('/').length > 1) await this.dropEmpty(tp, this.key.split('/').slice(-2, -1)[0]);
 		}
 		// twin parent folders ("Ambraia" created twice): move the vault folder into the oldest one
-		const parentId = main.parents?.[0];
 		if (!parentId || this.key.split('/').length < 2) return;
 		try {
 			const pname = this.key.split('/').slice(-2, -1)[0];
@@ -147,6 +194,51 @@ export class GoogleDrive implements RemoteAPI {
 		return [...out];
 	}
 
+	/** Subfolders inside `parentPath` (full paths) visible to Ambraia on Drive. */
+	async listFolders(parentPath = ''): Promise<string[]> {
+		const norm = parentPath.replace(/^\/+|\/+$/g, '');
+		const prefix = norm ? norm + '/' : '';
+		const out = new Set<string>();
+		try {
+			let curId = 'root';
+			let walked = true;
+			if (norm) {
+				for (const seg of norm.split('/').filter(Boolean)) {
+					const r = await this.query<{ files: DriveFile[] }>(`name='${esc(seg)}' and '${esc(curId)}' in parents and mimeType='${FOLDER}' and trashed=false`, '&pageSize=10&orderBy=createdTime');
+					const hit = r.files?.[0];
+					if (!hit) {
+						walked = false;
+						break;
+					}
+					curId = hit.id;
+				}
+			}
+			if (walked) {
+				let page: string | undefined;
+				do {
+					const r = await this.query<{ files: DriveFile[]; nextPageToken?: string }>(
+						`'${esc(curId)}' in parents and mimeType='${FOLDER}' and trashed=false`,
+						`&pageSize=200${page ? `&pageToken=${enc(page)}` : ''}`,
+					);
+					for (const f of r.files ?? []) out.add(prefix + f.name);
+					page = r.nextPageToken;
+				} while (page);
+			}
+		} catch {
+			/* fall back to known vault folders */
+		}
+		for (const v of await this.vaultFolders()) {
+			if (!norm) {
+				const top = v.split('/')[0];
+				if (top) out.add(top);
+			} else if (v.startsWith(prefix)) {
+				const child = v.slice(prefix.length).split('/')[0];
+				if (child) out.add(prefix + child);
+			}
+		}
+		return [...out].sort((a, b) => a.localeCompare(b));
+	}
+
 	private create(meta: object): Promise<DriveFile> {
 		return this.json<DriveFile>({ url: `${API}/files?fields=${enc(FIELDS)}`, method: 'POST', contentType: 'application/json', body: JSON.stringify(meta) });
 	}
@@ -155,15 +247,45 @@ export class GoogleDrive implements RemoteAPI {
 		// another device may have just created it
 		const existing = await this.findRoot();
 		if (existing) return existing;
-		const segs = this.key.split('/');
+		const segs = this.key.split('/').filter(Boolean);
 		let parent = 'root';
-		for (const name of segs.slice(0, -1)) {
-			const r = await this.query<{ files: DriveFile[] }>(`name='${esc(name)}' and '${esc(parent)}' in parents and mimeType='${FOLDER}' and trashed=false`, '&pageSize=1&orderBy=createdTime');
-			parent = r.files?.[0]?.id ?? (await this.create({ name, mimeType: FOLDER, parents: [parent] })).id;
+		let leafFile: DriveFile | null = null;
+		for (let i = 0; i < segs.length; i++) {
+			const name = segs[i];
+			const isLeaf = i === segs.length - 1;
+			const r = await this.query<{ files: DriveFile[] }>(`name='${esc(name)}' and '${esc(parent)}' in parents and mimeType='${FOLDER}' and trashed=false`, '&pageSize=10&orderBy=createdTime');
+			const match = r.files ?? [];
+			if (match.length > 1) await this.tidy(match);
+			if (match.length > 0) {
+				parent = match[0].id;
+				if (isLeaf) {
+					leafFile = match[0];
+					if (leafFile.appProperties?.[ROOT_PROP] !== this.key) {
+						try {
+							await this.json({
+								url: `${API}/files/${enc(parent)}`,
+								method: 'PATCH',
+								contentType: 'application/json',
+								body: JSON.stringify({ appProperties: { [ROOT_PROP]: this.key } }),
+							});
+						} catch {
+							/* best effort */
+						}
+					}
+				}
+			} else {
+				const meta: Record<string, unknown> = { name, mimeType: FOLDER, parents: [parent] };
+				if (isLeaf) {
+					meta.description = 'Obsidian vault synced by Ambraia. Do not edit manually.';
+					meta.appProperties = { [ROOT_PROP]: this.key };
+				}
+				const f = await this.create(meta);
+				parent = f.id;
+				if (isLeaf) leafFile = f;
+			}
 		}
-		const f = await this.create({ name: segs[segs.length - 1], mimeType: FOLDER, parents: [parent], description: 'Obsidian vault synced by Ambraia. Do not edit manually.', appProperties: { [ROOT_PROP]: this.key } });
 		// two devices racing: whoever was second sees two roots and keeps the oldest
-		return (await this.findRoot()) ?? toRemote(f);
+		return (await this.findRoot()) ?? (leafFile ? toRemote(leafFile) : { id: parent, name: segs[segs.length - 1], parentId: null, isFolder: true });
 	}
 
 	async listAll(): Promise<RemoteFile[]> {
@@ -209,6 +331,8 @@ export class GoogleDrive implements RemoteAPI {
 	};
 
 	async createFolder(name: string, parentId: string): Promise<RemoteFile> {
+		const existing = await this.findChild(parentId, name);
+		if (existing && existing.isFolder) return existing;
 		return toRemote(await this.create({ name, mimeType: FOLDER, parents: [parentId], appProperties: { [VAULT_PROP]: this.key } }));
 	}
 
@@ -239,6 +363,10 @@ export class GoogleDrive implements RemoteAPI {
 
 	async trash(id: string): Promise<void> {
 		await this.req({ url: `${API}/files/${enc(id)}?fields=id`, method: 'PATCH', contentType: 'application/json', body: JSON.stringify({ trashed: true }) });
+	}
+
+	async permanentDelete(id: string): Promise<void> {
+		await this.req({ url: `${API}/files/${enc(id)}`, method: 'DELETE' });
 	}
 
 	async download(id: string): Promise<ArrayBuffer> {

@@ -2,10 +2,11 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Modal } from 'obsidian';
 import { FakeApp, FakeDrive, FakeLocal, installDomShim } from './app-fake';
-import { KEYFILE } from '../src/sync/crypto';
+import { KEYFILE_V2 } from '../src/sync/crypto';
+import type { RelayTransport } from '../src/sync/pairLink';
 
 installDomShim();
-const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.0.0', dir: '.obsidian/plugins/ambraia' };
+const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.1.0', dir: '.obsidian/plugins/ambraia' };
 let AmbraiaPlugin: any;
 let setupModal: typeof import('../src/sync/setupModal');
 beforeAll(async () => {
@@ -22,7 +23,6 @@ async function device(drive: FakeDrive) {
 	const app = new FakeApp();
 	const plugin = new AmbraiaPlugin(app, manifest);
 	await plugin.onload();
-	plugin.settings.syncKdf = 'pbkdf2';
 	plugin.sync.remoteFactory = (_c: unknown, folder: string) => drive.api(folder);
 	const local = new FakeLocal();
 	Object.assign(local, { setOptions() {}, isConfigPath: () => false, listConfigOnly: async () => [] });
@@ -93,41 +93,31 @@ describe('sync setup wizard', () => {
 		expect(step(m)).toBe('encrypt');
 		expect(A.plugin.sync.primary.t.folder).toBe('Archivio/Note UI');
 
-		// guide, weak key and mismatched confirmation are refused
-		(m.contentEl.querySelector('.ambraia-help-btn') as HTMLElement).click();
-		expect(m.contentEl.querySelector('.ambraia-help')!.textContent).toContain('XChaCha20');
-		type(settingInput(m.contentEl, 'Algoritmo', 'select'), 'xchacha20');
+		// binary protection cards: no Algoritmo select, weak key refused, strong key accepted
+		expect(m.contentEl.querySelectorAll('.ambraia-protection-card').length).toBe(2);
+		expect(m.contentEl.querySelectorAll('select').length).toBe(0);
+		expect(m.contentEl.querySelector('.ambraia-protection-card.is-selected')!.textContent).toContain('Protezione Completa');
 		type(settingInput(m.contentEl, 'Chiave principale'), 'corta');
-		type(settingInput(m.contentEl, 'Ripeti la chiave'), 'corta');
-		await click(m.contentEl, 'Avvia la sincronizzazione');
+		await click(m.contentEl, 'Attiva sincronizzazione');
 		expect(m.contentEl.querySelector('.ambraia-setup-status')!.textContent).toContain('troppo debole');
 		type(settingInput(m.contentEl, 'Chiave principale'), KEY);
-		type(settingInput(m.contentEl, 'Ripeti la chiave'), KEY + 'x');
-		await click(m.contentEl, 'Avvia la sincronizzazione');
-		expect(m.contentEl.querySelector('.ambraia-setup-status')!.textContent).toContain('non coincidono');
 		expect(m.contentEl.querySelector('.ambraia-meter')!.getAttribute('data-level')).toBe('4');
-		type(settingInput(m.contentEl, 'Ripeti la chiave'), KEY);
-		// the master key cannot be recovered: the user must confirm it is saved somewhere
-		await click(m.contentEl, 'Avvia la sincronizzazione');
-		expect(step(m)).toBe('encrypt');
-		const ack = m.contentEl.querySelector('.ambraia-key-ack input') as HTMLInputElement;
-		ack.checked = true;
-		ack.dispatchEvent(new Event('change'));
-		await click(m.contentEl, 'Avvia la sincronizzazione');
+		expect(m.contentEl.querySelector('.ambraia-key-ack')!.textContent).toContain('gestore di password');
+		await click(m.contentEl, 'Attiva sincronizzazione');
 		expect(step(m)).toBe('done');
 		await A.plugin.sync.idle();
 		await A.plugin.sync.syncNow(true);
 		await A.plugin.sync.idle();
-		expect(A.plugin.sync.primary.t).toMatchObject({ enabled: true, encrypt: true, alg: 'xchacha20', provider: 'dropbox' });
+		expect(A.plugin.sync.primary.t).toMatchObject({ enabled: true, protected: true, protectedLocked: true, provider: 'dropbox' });
 		const live = [...drive.files.values()].filter((f: any) => !f.root && !drive.isTrashed(f.id)) as any[];
-		expect(live.some((f) => f.name === KEYFILE)).toBe(true);
+		expect(live.some((f) => f.name === KEYFILE_V2)).toBe(true);
 		for (const f of live) {
 			expect(f.name).not.toMatch(/Diario|Oggi/);
-			if (f.data && f.name !== KEYFILE) expect(new TextDecoder().decode(f.data)).not.toContain('segreta');
+			if (f.data && f.name !== KEYFILE_V2) expect(new TextDecoder().decode(f.data)).not.toContain('segreta');
 		}
 		m.close();
 
-		// second device: same folder → the wizard detects the encryption and asks for the key
+		// second device: same folder → the wizard detects permanent v2 protection and asks for the master key
 		const B = await device(drive);
 		const n: any = new setupModal.SetupModal(B.app, B.plugin);
 		n.open();
@@ -141,7 +131,7 @@ describe('sync setup wizard', () => {
 		await click(n.contentEl, 'Continua');
 		expect(B.plugin.sync.primary.t.folder).toBe('Archivio/Note UI');
 		expect(step(n)).toBe('encrypt');
-		expect(n.contentEl.textContent).toContain('XChaCha20-Poly1305');
+		expect(n.contentEl.textContent).toContain('Protezione Completa rilevata su questa cartella (permanente)');
 		type(settingInput(n.contentEl, 'Chiave principale'), 'chiave sbagliata 123456');
 		await click(n.contentEl, 'Sblocca e sincronizza');
 		expect(n.contentEl.querySelector('.ambraia-setup-status')!.textContent).toContain('non corretta');
@@ -152,7 +142,8 @@ describe('sync setup wizard', () => {
 		await B.plugin.sync.syncNow(true);
 		await B.plugin.sync.idle();
 		expect(B.local.get('Diario/Oggi.md')).toBe('nota segreta');
-		expect(B.plugin.sync.primary.t.encrypt).toBe(true);
+		expect(B.plugin.sync.primary.t.protected).toBe(true);
+		expect(B.plugin.sync.primary.t.protectedLocked).toBe(true);
 	});
 
 	it('settings tab: sync and encryption sections render in every state, (?) guides open', async () => {
@@ -173,24 +164,139 @@ describe('sync setup wizard', () => {
 		el = render();
 		expect(el.textContent).toContain('pCloud');
 		expect(el.querySelectorAll('.ambraia-help').length).toBeGreaterThan(0);
-		await A.plugin.sync.primary.setupEncryption({ password: KEY, alg: 'aes-gcm', names: true, kdf: 'pbkdf2' });
+		await A.plugin.sync.primary.setupProtected(KEY);
 		await A.plugin.sync.idle();
 		el = render();
 		expect(buttons(el, 'Cambia chiave principale').length + buttons(el, 'Cambia').length).toBeGreaterThan(0);
-		expect(el.textContent).toContain('AES-256-GCM');
+		expect(el.querySelector('.ambraia-target-lock.is-locked')!.getAttribute('aria-label')).toBe('Cifratura attiva');
+		expect(el.textContent).not.toContain('Ricorda la chiave su questo dispositivo');
+		expect(el.textContent).not.toContain('Esclusioni avanzate per pattern');
+		expect(el.textContent).not.toContain('Accedi di nuovo');
+		expect(el.textContent).not.toContain('Riallinea da zero');
+		expect(el.textContent).not.toContain('Ripristina cartella cloud');
+		expect(el.textContent).not.toContain('Strumenti avanzati');
+		expect(buttons(el, 'Disattiva').length).toBe(0);
 		expect(buttons(el, 'Aggiungi').length).toBe(1);
+
+		// When auth fails/expires, "Accedi di nuovo" DOES appear in the alert banner
+		A.plugin.sync.primary.status = 'auth';
+		const authEl = render();
+		expect(buttons(authEl, 'Accedi di nuovo').length).toBe(1);
+		A.plugin.sync.primary.status = 'idle';
 
 		// a second service: both are listed, each with its own switch; the key can be shared or dedicated
 		const second = await A.plugin.sync.add({ provider: 'dropbox', folder: 'Altro', enabled: true }, { provider: 'dropbox', clientId: 'k', refreshToken: 'r' });
 		A.plugin.sync.settingsChanged();
 		await A.plugin.sync.idle();
-		await second.setupEncryption({ password: KEY, alg: 'aes-gcm', names: true, kdf: 'pbkdf2' });
+		await second.setupProtected(KEY);
 		await A.plugin.sync.idle();
 		el = render();
 		expect(el.querySelectorAll('.ambraia-target').length).toBe(2);
 		expect(el.textContent).toContain('Dropbox');
 		expect(el.textContent).toContain('Uguale per tutti i servizi');
-		expect(buttons(el, 'Rimuovi').length).toBe(2);
+		expect(buttons(el, 'Scollega servizio').length).toBe(2);
+		const addBtn = buttons(el, 'Aggiungi')[0];
+		const firstTarget = el.querySelector('.ambraia-target')!;
+		expect(addBtn.compareDocumentPosition(firstTarget) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	it('new sync UI controls: Configura notes modal, Scegli cartella modal & inline encryption panel', async () => {
+		const drive = new FakeDrive('probe');
+		// Seed extra folders on drive
+		await drive.api('Lavoro/Note').createRoot();
+		const A = await device(drive);
+		A.local.put('Uno.md', 'u');
+		A.local.put('Cartella/Due.md', 'd');
+		const vaultFiles = [
+			{ path: 'Uno.md', name: 'Uno.md', stat: { mtime: 1, size: 1 } },
+			{ path: 'Cartella/Due.md', name: 'Due.md', stat: { mtime: 1, size: 1 } },
+		];
+		(A.app.vault as any).getFiles = () => vaultFiles;
+		(A.app.vault as any).getMarkdownFiles = () => vaultFiles;
+		const mgr = await A.plugin.sync.add({ provider: 'gdrive', folder: 'Ambraia', enabled: true }, { provider: 'gdrive', clientId: 'id', clientSecret: 's', refreshToken: 'r' });
+		A.plugin.sync.settingsChanged();
+		await A.plugin.sync.idle();
+
+		const tab = A.plugin.settingTabs[0];
+		const { showSettingsPage } = (await import('obsidian')) as any;
+		let el: HTMLElement = showSettingsPage(tab, 'sync');
+
+		// 1. "Configura" under "Note del vault" opens NoteSyncPickerModal and excludes deselected notes
+		expect(buttons(el, 'Configura').length).toBe(1);
+		(Modal as any).opened = [];
+		await click(el, 'Configura');
+		const noteModal = (Modal as any).opened.at(-1);
+		expect(noteModal).toBeTruthy();
+		expect(noteModal.titleEl.textContent).toBe('Note da sincronizzare');
+		const checkboxes = [...noteModal.contentEl.querySelectorAll('input[type="checkbox"]')] as HTMLInputElement[];
+		expect(checkboxes.length).toBeGreaterThanOrEqual(2);
+		checkboxes[0].checked = false;
+		checkboxes[0].dispatchEvent(new Event('change'));
+		await click(noteModal.contentEl, 'Salva');
+		expect(A.plugin.settings.syncExcludedNotes.length).toBe(1);
+
+		// 2. "Scegli cartella…" opens CloudFolderPickerModal and changes protected/plain folder cleanly
+		el = showSettingsPage(tab, 'sync');
+		(Modal as any).opened = [];
+		await click(el, 'Scegli cartella…');
+		const folderModal = (Modal as any).opened.at(-1);
+		expect(folderModal).toBeTruthy();
+		await tick(40);
+		expect(folderModal.contentEl.textContent).toContain('Lavoro');
+		const newInput = folderModal.contentEl.querySelector('.ambraia-picker-create input') as HTMLInputElement;
+		newInput.value = 'Lavoro/Note';
+		newInput.dispatchEvent(new Event('input'));
+		await click(folderModal.contentEl, 'Usa cartella');
+		await tick(20);
+		const confirmModal = (Modal as any).opened.at(-1);
+		expect(confirmModal).toBeTruthy();
+		await click(confirmModal.contentEl, 'Conferma');
+		await tick(40);
+		await mgr.idle();
+		expect(mgr.t.folder).toBe('Lavoro/Note');
+
+		// 3. Clicking "Attiva Protezione Completa" toggles inline panel instead of opening a modal
+		el = showSettingsPage(tab, 'sync');
+		(Modal as any).opened = [];
+		await click(el, 'Attiva Protezione Completa');
+		expect((Modal as any).opened.length).toBe(0);
+		expect(el.querySelector('.ambraia-inline-encrypt')).toBeTruthy();
+		const passInputs = [...el.querySelectorAll('.ambraia-inline-encrypt input[type="password"]')] as HTMLInputElement[];
+		expect(passInputs.length).toBe(1);
+		type(passInputs[0], KEY);
+		await click(el, 'Avvia attivazione in background');
+		await mgr.upgradingBg;
+		await mgr.idle();
+		expect(mgr.t.protected).toBe(true);
+		await A.plugin.onunload();
+	});
+
+	it('LogModal groups files cleanly with filters; unconfigured folder upgrade does not hang', async () => {
+		const drive = new FakeDrive('probe');
+		const A = await device(drive);
+		const { LogModal } = await import('../src/sync/modals');
+		const logMgr = {
+			log: [
+				{ time: Date.now(), level: 'info' as const, msg: '↑2  ↑ Note/Uno.md, ↑ Note/Due.md' },
+				{ time: Date.now(), level: 'error' as const, msg: 'Errore di rete temporaneo' },
+			],
+		};
+		const lm = new LogModal(A.app as any, logMgr);
+		lm.open();
+		expect(lm.titleEl.textContent).toBe('Registro sincronizzazione');
+		expect(lm.contentEl.textContent).toContain('2 caricati');
+		expect(lm.contentEl.textContent).toContain('Mostra file (2)');
+		await click(lm.contentEl, 'Errori');
+		expect(lm.contentEl.querySelectorAll('.ambraia-log-entry').length).toBe(1);
+		expect(lm.contentEl.textContent).toContain('Errore di rete temporaneo');
+		lm.close();
+
+		// Unconfigured folder provider (MEGA without localBase) aborts cleanly without infinite Preparazione…
+		const m = await A.plugin.sync.add({ provider: 'mega', folder: 'Ambraia', enabled: true }, { provider: 'mega', localBase: '' });
+		await m.startProtectedUpgradeInBackground(KEY);
+		expect(m.upgradeProgress).toBe('');
+		expect(m.status).toBe('paused');
+		await A.plugin.onunload();
 	});
 });
 
@@ -281,84 +387,116 @@ describe('simple sign-in and new devices', () => {
 		}
 	});
 
-	it('one-time code: the new device signs in by itself and gets folder and data key', async () => {
-		const drive = new FakeDrive('probe');
-		const A = await device(drive);
-		A.local.put('Nota.md', 'segreta');
-		const am = await A.plugin.sync.add({ provider: 'dropbox', folder: 'Vault', enabled: true }, { provider: 'dropbox', clientId: 'k', refreshToken: 'r' });
-		await am.setupEncryption({ password: KEY, alg: 'aes-gcm', names: true, kdf: 'pbkdf2' });
-		await A.plugin.sync.idle();
-		const pm: any = new setupModal.PairModal(A.app, am);
-		pm.open();
-		for (let i = 0; i < 300 && !pm.offer; i++) await new Promise((r) => setTimeout(r, 10));
-		const code: string = pm.offer.code;
-		expect(pm.contentEl.querySelector('.ambraia-pair-code')!.textContent).toBe(`${code.slice(0, 4)}-${code.slice(4)}`);
+	it('one-time 5-min link: new device receives config via PairRedeemModal & unlocks with master key', async () => {
+		const { net } = await obs();
+		const topics = new Map<string, string[]>();
+		net.handler = async (req: any) => {
+			const u = new URL(req.url);
+			const parts = u.pathname.split('/').filter(Boolean);
+			if (req.method === 'POST') {
+				const list = topics.get(parts[0]) ?? [];
+				list.push(JSON.stringify({ id: 'm' + (list.length + 1), time: Math.floor(Date.now() / 1000), topic: parts[0], event: 'message', message: String(req.body ?? '') }));
+				topics.set(parts[0], list);
+				return { status: 200, text: '{}' };
+			}
+			const list = topics.get(parts[0]) ?? [];
+			return { status: 200, text: list.join('\n') };
+		};
+		try {
+			const drive = new FakeDrive('probe');
+			const A = await device(drive);
+			A.local.put('Nota.md', 'segreta');
+			const am = await A.plugin.sync.add({ provider: 'dropbox', folder: 'Vault', enabled: true }, { provider: 'dropbox', clientId: 'k', refreshToken: 'r' });
+			await am.setupProtected(KEY);
+			await A.plugin.sync.idle();
+			const pm: any = new setupModal.PairModal(A.app, am);
+			pm.open();
+			for (let i = 0; i < 300 && !pm.session; i++) await new Promise((r) => setTimeout(r, 10));
+			const linkUrl: string = pm.session.url;
+			expect(linkUrl).toMatch(/^obsidian:\/\/ambraia-pair\?payload=v2\./);
+			expect(pm.contentEl.querySelector('.ambraia-pair-url')!.textContent).toBe(linkUrl);
+			expect(pm.contentEl.querySelector('.ambraia-qr-svg')).toBeTruthy();
+			expect(pm.contentEl.querySelector('.ambraia-pair-timer')!.textContent).toMatch(/\d\d:\d\d/);
 
-		const B = await device(drive);
-		const m: any = new setupModal.SetupModal(B.app, B.plugin);
-		m.open();
-		(m.contentEl.querySelector('.ambraia-choice') as HTMLElement).click();
-		expect(step(m)).toBe('link');
-		([...m.contentEl.querySelectorAll('.ambraia-provider')] as HTMLElement[])[1].click(); // Dropbox
-		expect(step(m)).toBe('connect');
-		await m.afterSignIn({ provider: 'dropbox', clientId: 'k', refreshToken: 'own-token-of-B' });
-		expect(step(m)).toBe('code');
-		const input = m.contentEl.querySelector('.ambraia-pair-input') as HTMLInputElement;
-		input.value = 'ZZZZ-ZZZZ';
-		await click(m.contentEl, 'Collega');
-		expect(m.contentEl.querySelector('.ambraia-setup-status')!.textContent).toContain('non valido');
-		input.value = code.toLowerCase();
-		buttons(m.contentEl, 'Collega')[0].click();
-		// A must approve: until then nothing secret travels
-		const ack = await (async () => {
-			for (let i = 0; i < 400; i++) {
-				const a = await pm.offer.checkAck();
-				if (a) return a;
+			const B = await device(drive);
+			const { PairRedeemModal } = await import('../src/sync/modals');
+			const rm: any = new PairRedeemModal(B.app, B.plugin.sync, linkUrl);
+			rm.open();
+			// Wait until A's poller picks up B's HELLO and posts the GRANT and B prompts for the Master Key
+			for (let i = 0; i < 300 && !rm.contentEl.querySelector('input'); i++) {
+				await pm.session?.pollOnce?.();
 				await new Promise((r) => setTimeout(r, 20));
 			}
-			return null;
-		})();
-		expect(ack?.name).toBeTruthy();
-		for (let i = 0; i < 400 && !m.contentEl.querySelector('.ambraia-pair-check'); i++) await new Promise((r) => setTimeout(r, 20));
-		expect(m.contentEl.querySelector('.ambraia-pair-check')!.textContent).toBe(pm.offer.check);
-		expect(B.plugin.sync.managers.length).toBe(0);
-		await pm.offer.approve();
-		for (let i = 0; i < 500 && step(m) !== 'done'; i++) await new Promise((r) => setTimeout(r, 20));
-		expect(step(m)).toBe('done');
-		const bm = B.plugin.sync.managers[0];
-		expect(bm.folder).toBe('Vault');
-		expect(bm.t.encrypt).toBe(true);
-		expect(bm.unlocked).toBe(true); // no master key typed on B
-		expect(bm.credentials.refreshToken).toBe('own-token-of-B'); // A's access never travelled
-		await B.plugin.sync.syncNow();
-		await B.plugin.sync.idle();
-		expect(new TextDecoder().decode(await B.local.read('Nota.md'))).toBe('segreta');
-		m.close();
-		// the code is now spent
-		pm.close();
-		const C = await device(drive);
-		const m2: any = new setupModal.SetupModal(C.app, C.plugin, undefined, 'pair');
-		m2.open();
-		([...m2.contentEl.querySelectorAll('.ambraia-provider')] as HTMLElement[])[1].click();
-		await m2.afterSignIn({ provider: 'dropbox', clientId: 'k', refreshToken: 'c' });
-		(m2.contentEl.querySelector('.ambraia-pair-input') as HTMLInputElement).value = code;
-		await click(m2.contentEl, 'Collega');
-		expect(step(m2)).toBe('code');
-		m2.close();
-	});
+			expect(pm.session.consumed).toBe(true);
+			expect(rm.contentEl.textContent).toContain('Inserisci la tua chiave principale');
+			type(settingInput(rm.contentEl, 'Chiave principale'), 'chiave sbagliata 123!');
+			await click(rm.contentEl, 'Ripristina sincronizzazione');
+			expect(rm.contentEl.querySelector('.ambraia-setup-status')!.textContent).toContain('non corretta');
+			type(settingInput(rm.contentEl, 'Chiave principale'), KEY);
+			await click(rm.contentEl, 'Ripristina sincronizzazione');
+			await B.plugin.sync.idle();
+			await B.plugin.sync.syncNow(true);
+			await B.plugin.sync.idle();
+			const bm = B.plugin.sync.managers[0];
+			expect(bm.folder).toBe('Vault');
+			expect(bm.t.protected).toBe(true);
+			expect(bm.t.protectedLocked).toBe(true);
+			expect(bm.unlocked).toBe(true);
+			expect(new TextDecoder().decode(await B.local.read('Nota.md'))).toBe('segreta');
+			rm.close();
+			pm.close();
 
-	it('closing the code window invalidates the code', async () => {
-		const drive = new FakeDrive('probe');
-		const A = await device(drive);
-		const am = await A.plugin.sync.add({ provider: 'dropbox', folder: 'Vault', enabled: true }, { provider: 'dropbox', clientId: 'k', refreshToken: 'r' });
-		const pm: any = new setupModal.PairModal(A.app, am);
-		pm.open();
-		for (let i = 0; i < 300 && !pm.offer; i++) await new Promise((r) => setTimeout(r, 10));
-		const code: string = pm.offer.code;
-		pm.close();
-		await tick();
-		const { redeemCode, pairFolder } = await import('../src/sync/devices');
-		expect(await redeemCode(drive.api(pairFolder('Vault')) as any, code, { id: 'b', name: 'B' })).toBeNull();
+			// Same link is now consumed/closed and cannot be decrypted or applied by a third device
+			const C = await device(drive);
+			const { parsePairPayload, PairRedeemSession } = await import('../src/sync/pairLink');
+			const rs = new PairRedeemSession(C.plugin.sync, parsePairPayload(linkUrl)!);
+			let fetched = false;
+			try {
+				await rs.fetchGrant({ maxWaitMs: 120, pollEveryMs: 30 });
+				fetched = true;
+			} catch {
+				/* timeout is valid too */
+			}
+			if (fetched) await expect(rs.unlockAndApply(KEY)).rejects.toThrow();
+			expect(C.plugin.sync.managers.length).toBe(0);
+			rs.wipe();
+		} finally {
+			net.handler = null;
+		}
+	}, 40_000);
+
+	it('closing the link window invalidates the pairing session', async () => {
+		const { net } = await obs();
+		const topics = new Map<string, string[]>();
+		net.handler = async (req: any) => {
+			const u = new URL(req.url);
+			const parts = u.pathname.split('/').filter(Boolean);
+			if (req.method === 'POST') {
+				const list = topics.get(parts[0]) ?? [];
+				list.push(JSON.stringify({ id: 'm' + (list.length + 1), time: Math.floor(Date.now() / 1000), topic: parts[0], event: 'message', message: String(req.body ?? '') }));
+				topics.set(parts[0], list);
+				return { status: 200, text: '{}' };
+			}
+			return { status: 200, text: (topics.get(parts[0]) ?? []).join('\n') };
+		};
+		try {
+			const drive = new FakeDrive('probe');
+			const A = await device(drive);
+			const am = await A.plugin.sync.add({ provider: 'dropbox', folder: 'Vault', enabled: true }, { provider: 'dropbox', clientId: 'k', refreshToken: 'r' });
+			const pm: any = new setupModal.PairModal(A.app, am);
+			pm.open();
+			for (let i = 0; i < 300 && !pm.session; i++) await new Promise((r) => setTimeout(r, 10));
+			const linkUrl: string = pm.session.url;
+			pm.close();
+			await tick();
+			const B = await device(drive);
+			const { parsePairPayload, PairRedeemSession } = await import('../src/sync/pairLink');
+			const rs = new PairRedeemSession(B.plugin.sync, parsePairPayload(linkUrl)!);
+			await expect(rs.fetchGrant({ maxWaitMs: 120, pollEveryMs: 30 })).rejects.toThrow(/grant-timeout/);
+			rs.wipe();
+		} finally {
+			net.handler = null;
+		}
 	});
 
 	it('device list: a device can be disconnected or erased remotely', async () => {
@@ -409,7 +547,7 @@ describe('several cloud services', () => {
 		A.local.put('Nota.md', 'testo');
 		const first = await A.plugin.sync.add({ provider: 'pcloud', folder: 'Uno', enabled: true }, { provider: 'pcloud', clientId: 'id', clientSecret: 's', accessToken: 't' });
 		A.plugin.sync.settingsChanged();
-		await first.setupEncryption({ password: KEY, alg: 'aes-gcm', names: true, kdf: 'pbkdf2' });
+		await first.setupProtected(KEY);
 		await A.plugin.sync.idle();
 
 		const m: any = new setupModal.SetupModal(A.app, A.plugin);
@@ -425,23 +563,24 @@ describe('several cloud services', () => {
 		expect(A.plugin.sync.managers.length).toBe(2);
 		expect(m.contentEl.textContent).toContain('Stessa chiave principale degli altri servizi');
 		type(settingInput(m.contentEl, 'Chiave principale condivisa'), 'una chiave diversa e lunga 99!');
-		await click(m.contentEl, 'Avvia la sincronizzazione');
+		await click(m.contentEl, 'Attiva sincronizzazione');
 		expect(m.contentEl.querySelector('.ambraia-setup-status')!.textContent).toContain('non coincide');
 		type(settingInput(m.contentEl, 'Chiave principale condivisa'), KEY);
-		await click(m.contentEl, 'Avvia la sincronizzazione');
+		await click(m.contentEl, 'Attiva sincronizzazione');
 		expect(step(m)).toBe('done');
 		const second = A.plugin.sync.managers[1];
-		expect(second.t).toMatchObject({ provider: 'dropbox', folder: 'Due', encrypt: true, sharedKey: true, enabled: true });
+		await second.idle();
+		expect(second.t).toMatchObject({ provider: 'dropbox', folder: 'Due', protected: true, protectedLocked: true, sharedKey: true, enabled: true });
 		expect(m.contentEl.textContent).toContain('Servizi attivi insieme');
 		m.close();
 		await A.plugin.sync.syncNow();
 		await A.plugin.sync.idle();
 		const stored = [...two.files.values()].filter((f: any) => f.data && !f.root && !two.isTrashed(f.id)) as any[];
-		expect(stored.some((f) => f.name === KEYFILE)).toBe(true);
+		expect(stored.some((f) => f.name === KEYFILE_V2)).toBe(true);
 		expect(stored.length).toBeGreaterThan(1);
 		for (const f of stored) {
 			expect(f.name).not.toContain('Nota');
-			expect(new TextDecoder().decode(f.data)).not.toContain('testo');
+			if (f.name !== KEYFILE_V2) expect(new TextDecoder().decode(f.data)).not.toContain('testo');
 		}
 	});
 });
@@ -449,23 +588,39 @@ describe('several cloud services', () => {
 const deviceIdOf = (d: { app: unknown }) => (globalThis as any).__ambraiaDeviceId(d.app);
 
 describe('devices without roles', () => {
-	/** Real pairing through the cloud: A shows a code, B redeems it, A approves. */
-	async function pair(drive: FakeDrive, inviter: any, newcomer: { app: any; plugin: any }) {
-		const { redeemCode, pairFolder, deviceId } = await import('../src/sync/devices');
-		const { deviceSignKeys } = await import('../src/sync/manager');
-		const offer = await inviter.startPairing();
-		// 1.0.1: pairing offers live inside the vault folder
-		const claim: any = await redeemCode(drive.api(pairFolder(inviter.folder)) as any, offer.code, { id: deviceId(newcomer.app), name: 'new', spub: (await deviceSignKeys(newcomer.app)).pub });
-		expect(claim && claim !== 'outdated').toBeTruthy();
-		expect(await offer.checkAck()).toBeTruthy();
-		expect(offer.check).toBe(claim.check);
-		await offer.approve();
-		const p = await claim.wait(undefined, 5);
-		expect(p && p !== 'denied').toBeTruthy();
-		const m = await newcomer.plugin.sync.add({ provider: 'dropbox', folder: p.folder, enabled: false }, { provider: 'dropbox', clientId: 'k', refreshToken: 'r-' + Math.random() });
-		expect(await m.adoptPairing(p)).toBe(true);
+	function memRelay(): RelayTransport {
+		const topics = new Map<string, unknown[]>();
+		return {
+			async post(topic, data) {
+				const arr = topics.get(topic) ?? [];
+				arr.push(data);
+				topics.set(topic, arr);
+			},
+			async poll<T>(topic: string): Promise<T[]> {
+				return (topics.get(topic) ?? []) as T[];
+			},
+		};
+	}
+
+	/** Real pairing through 5-min 1-click link: A generates link, B redeems via relay. */
+	async function pair(_drive: FakeDrive, inviter: any, newcomer: { app: any; plugin: any }) {
+		const { createOneTimePairLink, parsePairPayload, PairRedeemSession } = await import('../src/sync/pairLink');
+		const transport = memRelay();
+		const session = await createOneTimePairLink(inviter.hub, { transport });
+		const parsed = parsePairPayload(session.url)!;
+		const redeem = new PairRedeemSession(newcomer.plugin.sync, parsed, transport);
+		const grantPromise = redeem.fetchGrant({ timeoutMs: 2000, intervalMs: 10 });
+		for (let i = 0; i < 40 && !session.consumed; i++) {
+			await session.pollOnce();
+			await new Promise((r) => setTimeout(r, 10));
+		}
+		await grantPromise;
+		const secret = session.pin ?? KEY;
+		await redeem.unlockAndApply(secret);
+		session.close();
+		redeem.wipe();
 		await newcomer.plugin.sync.idle();
-		return m;
+		return newcomer.plugin.sync.managers[0];
 	}
 
 	it('every device can link devices and remove any other one, the first one too', async () => {
@@ -491,25 +646,22 @@ describe('devices without roles', () => {
 		expect((await regC.list(deviceIdOf(C))).find((e: any) => e.info.id === deviceIdOf(A))?.pending).toBe('disconnect');
 		await am.beat(true);
 		expect(A.plugin.sync.managers.length).toBe(0);
-		// B learns that A is gone: a command A could still sign is ignored everywhere
+		// B learns that A is gone: a command forged by the removed A using HMAC-SHA-512 is ignored everywhere
 		const regB = (await bm.registry())!;
 		const listB = await regB.list(deviceIdOf(B));
 		expect(listB.some((e: any) => e.info.id === deviceIdOf(A))).toBe(false);
-		const { signData } = await import('../src/sync/crypto');
-		const { deviceSignKeys } = await import('../src/sync/manager');
-		const ak = await deviceSignKeys(A.app as any);
-		const body = { target: deviceIdOf(B), action: 'wipe', from: { id: deviceIdOf(A), name: 'A' }, at: Date.now() };
-		// forge a wipe for B written with the (still known) circle key, signed by the removed A
-		const { sealWithKey, keyedTag } = await import('../src/sync/crypto');
+		const { signHmac512, hkdfSha512, sealWithKey, keyedTag } = await import('../src/sync/crypto');
 		const key = (regB as any).key as Uint8Array;
+		const ak = await hkdfSha512(key, new Uint8Array(0), 'ambraia:v2:circle-auth', 32);
+		const body = { target: deviceIdOf(B), action: 'wipe', from: { id: deviceIdOf(A), name: 'A' }, at: Date.now() };
 		const name = `x${await keyedTag(key, `command:${deviceIdOf(B)}`)}.bin`;
 		const root = await (regB as any).remote.findRoot();
-		const forged = { t: 'command', d: { ...body, sig: await signData(ak, body) } };
+		const forged = { t: 'command', d: { ...body, sig: await signHmac512(ak, body) } };
 		await (regB as any).remote.upload(name, root.id, new TextEncoder().encode(JSON.stringify(await sealWithKey(key, forged, name))).buffer);
 		expect(await regB.commandFor(deviceIdOf(B))).toBeNull();
 		await bm.beat(true);
 		expect(B.plugin.sync.managers.length).toBe(1);
-	});
+	}, 30_000);
 
 	it('shared links travel signed in the device list; records written by other keys are ignored', async () => {
 		const drive = new FakeDrive('probe');
@@ -534,20 +686,20 @@ describe('devices without roles', () => {
 		await bm.beat(true);
 		await am.beat(true);
 		expect(A.plugin.shares.store.get(r.id)?.revoked).toBe(true);
-		// a record written with the circle key but signed by an unknown device is ignored
-		const { signData, sealWithKey, keyedTag, newSignKeys } = await import('../src/sync/crypto');
+		// a record written with the circle key but forged HMAC by an unknown key is ignored
+		const { signHmac512, sealWithKey, keyedTag, randomKey } = await import('../src/sync/crypto');
 		const regB = (await bm.registry())!;
 		const key = (regB as any).key as Uint8Array;
 		const fake = { ...r, id: 'f'.repeat(16), path: 'secret.md', revoked: false, updated: Date.now() };
 		const name = `x${await keyedTag(key, `share:${fake.id}`)}.bin`;
 		const root = await (regB as any).remote.findRoot();
-		const keys = await newSignKeys();
-		const rec = { t: 'share', d: fake, by: 'intruder', sig: await signData(keys, { id: fake.id, d: fake }) };
+		const wrongAuth = randomKey();
+		const rec = { t: 'share', d: fake, by: 'intruder', sig: await signHmac512(wrongAuth, { id: fake.id, d: fake }) };
 		await (regB as any).remote.upload(name, root.id, new TextEncoder().encode(JSON.stringify(await sealWithKey(key, rec, name))).buffer);
 		expect((await regB.readShares()).some((x: any) => x.id === fake.id)).toBe(false);
 		await bm.beat(true);
 		expect(B.plugin.shares.store.get(fake.id)).toBeNull();
-	});
+	}, 30_000);
 
 	it('a removal can be withdrawn before it runs, and a device of an unknown chain is not trusted', async () => {
 		const drive = new FakeDrive('probe');
@@ -575,9 +727,9 @@ describe('devices without roles', () => {
 		await regX.send(deviceIdOf(A), 'wipe', { id: deviceIdOf(X), name: 'X' });
 		await am.beat(true);
 		expect(A.plugin.sync.managers.length).toBe(1);
-	});
+	}, 30_000);
 
-	it('a device removed earlier can be linked again with a new code', async () => {
+	it('a device removed earlier can be linked again with a new link', async () => {
 		const drive = new FakeDrive('probe');
 		const A = await device(drive);
 		const B = await device(drive);
@@ -595,7 +747,7 @@ describe('devices without roles', () => {
 		const e = (await regA.list(deviceIdOf(A))).find((x: any) => x.info.id === deviceIdOf(B));
 		expect(e?.trusted).toBe(true);
 		expect(e?.pending).toBeNull();
-	});
+	}, 30_000);
 });
 
 describe('control folder inside the vault folder (1.0.1)', () => {

@@ -25,6 +25,11 @@ button { font: inherit; padding: .5rem 1.1rem; border: 0; border-radius: 8px; ba
 .body img { display: none; }
 .body li.task { list-style: none; }
 .about { margin-top: 4rem; padding-top: 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .8rem; }
+.profile-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; padding: .35rem .6rem; background: var(--code); border-radius: 8px; font-size: .85rem; }
+.profile-label { font-weight: 600; color: var(--muted); margin-right: .25rem; font-size: .8rem; text-transform: uppercase; letter-spacing: .03em; }
+.profile-chip { padding: .25rem .75rem; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--fg); font-size: .85rem; cursor: pointer; transition: all .15s ease; }
+.profile-chip.is-active { background: var(--bg); border-color: var(--line); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
+.profile-chip:hover:not(.is-active) { background: rgba(127,127,127,0.1); }
 .body .callout { border-left: 3px solid var(--accent); background: var(--code); color: var(--fg); border-radius: 0 8px 8px 0; padding: .6em 1em; }
 .body .callout-title { font-weight: 600; margin-bottom: .3em; }
 .body .table-wrap { overflow-x: auto; }

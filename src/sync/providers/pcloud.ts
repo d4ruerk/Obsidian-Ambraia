@@ -122,9 +122,17 @@ export class PCloud implements RemoteAPI {
 
 	async vaultFolders(): Promise<string[]> {
 		const parent = this.folder.split('/').slice(0, -1).join('/');
+		return this.listFolders(parent);
+	}
+
+	async listFolders(parentPath = ''): Promise<string[]> {
+		const norm = parentPath.replace(/^\/+|\/+$/g, '');
 		try {
-			const m = this.meta(await this.call('listfolder', { path: '/' + parent, nofiles: 1 }));
-			return (m.contents ?? []).filter((c) => c.isfolder).map((c) => (parent ? `${parent}/${c.name}` : c.name));
+			const m = this.meta(await this.call('listfolder', { path: '/' + norm, nofiles: 1 }));
+			return (m.contents ?? [])
+				.filter((c) => c.isfolder)
+				.map((c) => (norm ? `${norm}/${c.name}` : c.name))
+				.sort((a, b) => a.localeCompare(b));
 		} catch {
 			return [];
 		}

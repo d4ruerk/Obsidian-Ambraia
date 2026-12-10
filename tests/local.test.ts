@@ -8,7 +8,7 @@ import type { HttpReq, Transport } from '../src/ai/client';
 
 installDomShim();
 
-const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.0.0', dir: '.obsidian/plugins/ambraia' };
+const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.1.0', dir: '.obsidian/plugins/ambraia' };
 let AmbraiaPlugin: any;
 beforeAll(async () => {
 	AmbraiaPlugin = (await import('../src/main')).default;

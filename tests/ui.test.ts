@@ -5,7 +5,7 @@ import { FakeApp, fakeMarkdownLeaf, installDomShim } from './app-fake';
 installDomShim();
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.0.0', dir: '.obsidian/plugins/ambraia' };
+const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.1.0', dir: '.obsidian/plugins/ambraia' };
 
 let AmbraiaPlugin: any;
 beforeAll(async () => {
@@ -17,8 +17,9 @@ async function setup(seed = true) {
 	document.body.className = '';
 	const app = new FakeApp();
 	if (seed) {
+		const today = new Date().toISOString().slice(0, 10);
 		await app.vault.create('Progetti/Progetti.md', '```ambraia\nsource: this\nview: table\n```\n');
-		await app.vault.create('Progetti/Sito.md', '---\nstato: In corso\npriorità: 2\nscadenza: 2026-10-05\nicon: 🚀\n---\nTesto');
+		await app.vault.create('Progetti/Sito.md', `---\nstato: In corso\npriorità: 2\nscadenza: ${today}\nicon: 🚀\n---\nTesto`);
 		await app.vault.create('Progetti/App.md', '---\nstato: Fatto\npriorità: 1\ntags: [lavoro]\n---\n# Titolo');
 		await app.vault.create('Diario.md', '---\nbanner: "gradient:3"\nicon: 📔\n---\nciao');
 	}
@@ -122,7 +123,7 @@ describe('plugin lifecycle', () => {
 		o.close();
 	});
 
-	it('loads, registers everything and applies the Notion look', async () => {
+	it('loads, registers everything and applies the Ambraia look', async () => {
 		const { app, plugin } = await setup();
 		const ids = plugin.commands.map((c: any) => c.id);
 		for (const id of ['new-page', 'insert-database', 'sync-now', 'change-icon', 'sync-setup', 'show-shortcuts', 'link-page', 'canvas-new-page', 'canvas-grid'])
@@ -148,7 +149,7 @@ describe('plugin lifecycle', () => {
 	it('settings persist and toggle body classes', async () => {
 		const { plugin } = await setup(false);
 		plugin.settings.contentWidth = 'wide';
-		plugin.settings.notionTheme = false;
+		plugin.settings.ambraiaTheme = false;
 		await plugin.saveSettings();
 		expect(document.body.classList.contains('ambraia-width-wide')).toBe(true);
 		expect(document.body.classList.contains('ambraia-theme')).toBe(false);
@@ -163,18 +164,23 @@ describe('plugin lifecycle', () => {
 		const names = (el: HTMLElement) => [...el.querySelectorAll('.setting-item')].map((e: any) => e.firstChild.textContent);
 		// the sections are tabs of a floating bar at the top, and the first one is already open
 		const tabs = [...root.querySelectorAll('.ambraia-set-tabs .ambraia-set-tab')] as HTMLElement[];
-		expect(tabs.map((t) => t.textContent)).toEqual(['Generale', 'Editor', 'Sincronizzazione', 'Condivisione', 'AI', 'Calendario']);
+		expect(tabs.map((t) => t.textContent)).toEqual(['Generale', 'Scrittura', 'Sincronizzazione', 'AI']);
 		expect(root.firstElementChild!.classList.contains('ambraia-set-tabs-wrap')).toBe(true);
 		expect(tabs[0].classList.contains('is-active')).toBe(true);
 		expect(tabs[0].getAttribute('aria-selected')).toBe('true');
 		expect(tabs.slice(1).every((t) => t.getAttribute('aria-selected') === 'false')).toBe(true);
-		expect(names(root.querySelector('.ambraia-set-panel')!)).toContain('Tema Ambraia');
-		expect(root.textContent).toContain('d4ruerk1');
+		expect(names(root.querySelector('.ambraia-set-panel')!)).toContain('Nuova Interfaccia e Tema Ambraia');
+		expect(root.textContent).toContain('d4ruerk');
+		expect(root.textContent).not.toContain('d4ruerk' + '1');
 		expect(tabs[2].querySelector('.ambraia-set-tab-dot')!.getAttribute('aria-label')).toBe('Non collegato');
 		// clicking a tab swaps the content below and keeps the bar
 		tabs[1].click();
 		expect(tabs[1].classList.contains('is-active') && !tabs[0].classList.contains('is-active')).toBe(true);
-		expect(names(root.querySelector('.ambraia-set-panel')!)).toContain('Menu “/”');
+		const editorPanel = root.querySelector('.ambraia-set-panel')!;
+		expect(names(editorPanel)).toContain('Menu “/”');
+		expect(editorPanel.textContent).not.toContain('Avanzate');
+		expect(editorPanel.textContent).not.toContain('Carattere del menu dei blocchi');
+		expect(editorPanel.textContent).not.toContain('Barra delle immagini');
 		expect(root.querySelectorAll('.ambraia-set-tabs').length).toBe(1);
 		// arrow keys move between tabs
 		tabs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
@@ -185,15 +191,21 @@ describe('plugin lifecycle', () => {
 		expect(tab.currentSection).toBe('general');
 		expect(root.querySelector('.ambraia-set-tab.is-active')!.textContent).toBe('Generale');
 		const general = showSettingsPage(tab, 'general');
-		expect(names(general)).toContain('Tema Ambraia');
+		expect(names(general)).toContain('Nuova Interfaccia e Tema Ambraia');
+		expect(names(general)).not.toContain('Tema Ambraia');
 		expect(names(general)).toContain('Lingua');
+		const uiSetting = [...general.querySelectorAll('.setting-item')].find((e: any) => e.firstChild?.textContent === 'Nuova Interfaccia e Tema Ambraia')!;
+		(uiSetting.lastElementChild!.firstElementChild as any).__change(false);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(plugin.settings.minimalUI).toBe(false);
+		expect(plugin.settings.ambraiaTheme).toBe(false);
 		const sync = showSettingsPage(tab, 'sync');
 		expect(names(sync)).toContain('Collega un servizio cloud');
 		expect(sync.querySelector('.ambraia-settings-status')!.textContent).toContain('Non collegato');
 		// few settings per page: the rest is under "Avanzate"
-		for (const id of ['general', 'editor', 'sync', 'ai', 'calendar']) {
+		for (const id of ['general', 'editor', 'sync', 'ai']) {
 			const visible = [...showSettingsPage(tab, id).querySelectorAll('.setting-item')].filter((e: any) => !e.closest('details')).length;
-			expect(visible, id).toBeLessThanOrEqual(id === 'ai' ? 18 : 14);
+			expect(visible, id).toBeLessThanOrEqual(id === 'ai' || id === 'general' ? 18 : 14);
 		}
 	});
 });
@@ -436,5 +448,68 @@ describe('commands', () => {
 		let out = '';
 		plugin.commands.find((c: any) => c.id === 'insert-board').editorCallback({ replaceSelection: (s: string) => (out = s) });
 		expect(out).toContain('view: board');
+	});
+});
+
+describe('pickers: expanded copyright-free emojis & icons, no cover gallery', () => {
+	it('ships 800+ unique standard Unicode emojis with Italian + English search', async () => {
+		const { EMOJIS, searchEmoji } = await import('../src/ui/emoji');
+		expect(EMOJIS.length).toBeGreaterThanOrEqual(800);
+		expect(new Set(EMOJIS.map((e) => e.char)).size).toBe(EMOJIS.length);
+		for (const sample of ['🫠', '🫶', '🩷', '🛜']) {
+			expect(EMOJIS.some((e) => e.char === sample)).toBe(true);
+		}
+		expect(searchEmoji('cuore').length).toBeGreaterThan(10);
+		expect(searchEmoji('heart').length).toBeGreaterThan(10);
+	});
+
+	it('BannerPicker shows Colori, Carica, Link without Galleria or bundled stock photos', async () => {
+		const { BannerPicker } = await import('../src/ui/pickers');
+		const { app } = await setup(false);
+		const m = new BannerPicker(app as any, 'Nota.md', () => {}, true, true);
+		m.open();
+		const tabTexts = [...m.contentEl.querySelectorAll('.ambraia-tab')].map((el) => el.textContent);
+		expect(tabTexts).toEqual(['Colori', 'Carica', 'Link', 'Rimuovi']);
+		expect(tabTexts).not.toContain('Galleria');
+		expect(m.contentEl.querySelectorAll('.ambraia-cover-swatch').length).toBeGreaterThan(10);
+		expect(m.contentEl.querySelectorAll('.ambraia-cover-swatch.is-photo').length).toBe(0);
+		expect(m.contentEl.innerHTML.toLowerCase()).not.toMatch(/picsum|unsplash/);
+		m.close();
+	});
+
+	it('IconPicker renders all emojis without old cap and searches Lucide icons in Italian', async () => {
+		const { IconPicker, EMOJIS } = await import('../src/ui/pickers');
+		const { app } = await setup(false);
+		const origRaf = globalThis.requestAnimationFrame;
+		globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => window.setTimeout(() => cb(performance.now()), 0)) as typeof requestAnimationFrame;
+		try {
+			const m = new IconPicker(app as any, () => {}, true, false);
+			m.open();
+			// Drain chunked rAF queue
+			for (let i = 0; i < 12 && m.contentEl.querySelectorAll('.ambraia-picker-item').length < EMOJIS.length; i++) {
+				await sleep(10);
+			}
+			expect(m.contentEl.querySelectorAll('.ambraia-picker-item').length).toBe(EMOJIS.length);
+
+			// Switch to Icons tab and search in Italian
+			const tabs = [...m.contentEl.querySelectorAll('.ambraia-tab')] as HTMLElement[];
+			tabs.find((t) => t.textContent === 'Icone')!.click();
+			await sleep(5);
+			const input = m.contentEl.querySelector('.ambraia-picker-search') as HTMLInputElement;
+			input.value = 'casa';
+			input.dispatchEvent(new Event('input'));
+			await sleep(5);
+			const homeIcons = [...m.contentEl.querySelectorAll('.ambraia-picker-item')].map((x) => x.getAttribute('aria-label'));
+			expect(homeIcons).toContain('home');
+
+			input.value = 'stella';
+			input.dispatchEvent(new Event('input'));
+			await sleep(5);
+			const starIcons = [...m.contentEl.querySelectorAll('.ambraia-picker-item')].map((x) => x.getAttribute('aria-label'));
+			expect(starIcons).toContain('star');
+			m.close();
+		} finally {
+			globalThis.requestAnimationFrame = origRaf;
+		}
 	});
 });

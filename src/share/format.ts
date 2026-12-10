@@ -84,6 +84,12 @@ export class ShareError extends Error {
 }
 
 /** Shared content: plain Markdown and a title. Never HTML. */
+export interface SharedNoteProfileInfo {
+	label: string;
+	password: boolean;
+	canEdit: boolean;
+}
+
 export interface SharedNote {
 	title: string;
 	md: string;
@@ -97,6 +103,7 @@ export interface SharedNote {
 	profile?: string;
 	/** token for sending changes (editing profiles only) */
 	session?: string;
+	profiles?: SharedNoteProfileInfo[];
 }
 
 // ------------------------------------------------------------------ live links
@@ -229,7 +236,7 @@ export function openEdit(k1: Uint8Array, req: OpenedRequest): LiveEdit | null {
 	}
 }
 
-export type LiveAnswer = { note: SharedNote } | { saved: { text: string; merged: boolean } } | { error: ShareFailure; text?: string };
+export type LiveAnswer = { note: SharedNote } | { saved: { text: string; merged: boolean } } | { error: ShareFailure; text?: string; profiles?: SharedNoteProfileInfo[] };
 
 /** Device side: the note / the saved text (encrypted with k1, only for this request) or a refusal (with k0). */
 export function makeResponse(keys: LiveKeys, k1: Uint8Array | null, nonce: Uint8Array, r: LiveAnswer): string {
@@ -237,9 +244,9 @@ export function makeResponse(keys: LiveKeys, k1: Uint8Array | null, nonce: Uint8
 	const ok = !('error' in r) && !!k1;
 	const key = ok ? kdf(k1!, 'ambraia live answer', 32, nonce) : keys.k0;
 	let body: Record<string, unknown>;
-	if ('note' in r) body = { t: r.note.title, m: r.note.md, c: r.note.created, e: r.note.expires, l: r.note.left ?? null, w: !!r.note.canEdit, p: r.note.profile ?? '', s: r.note.session ?? '' };
+	if ('note' in r) body = { t: r.note.title, m: r.note.md, c: r.note.created, e: r.note.expires, l: r.note.left ?? null, w: !!r.note.canEdit, p: r.note.profile ?? '', s: r.note.session ?? '', pfs: r.note.profiles };
 	else if ('saved' in r) body = { saved: 1, m: r.saved.text, mg: r.saved.merged };
-	else body = { err: r.error };
+	else body = { err: r.error, pfs: r.profiles };
 	// a conflict tells the editor the current text: only with the profile key
 	if ('error' in r && r.error === 'conflict' && k1 && r.text !== undefined) {
 		const k = kdf(k1, 'ambraia live answer', 32, nonce);
@@ -263,7 +270,7 @@ export function openResponse(keys: LiveKeys, k1: Uint8Array, nonce: Uint8Array, 
 	if (!b || b.length < 1 + 24 + 16) throw new ShareError('corrupt');
 	const ok = b[0] === 1 || b[0] === 2;
 	const key = ok ? kdf(k1, 'ambraia live answer', 32, nonce) : keys.k0;
-	let o: { t?: unknown; m?: unknown; c?: unknown; e?: unknown; l?: unknown; w?: unknown; p?: unknown; s?: unknown; err?: unknown; saved?: unknown; mg?: unknown };
+	let o: { t?: unknown; m?: unknown; c?: unknown; e?: unknown; l?: unknown; w?: unknown; p?: unknown; s?: unknown; err?: unknown; saved?: unknown; mg?: unknown; pfs?: unknown };
 	try {
 		o = JSON.parse(td.decode(xchacha20poly1305(key, b.subarray(1, 25), cat(te.encode('r2'), nonce)).decrypt(b.subarray(25))));
 	} catch {
@@ -272,7 +279,9 @@ export function openResponse(keys: LiveKeys, k1: Uint8Array, nonce: Uint8Array, 
 	if (b[0] === 2) throw new ConflictError(typeof o.m === 'string' ? o.m : '');
 	if (!ok) {
 		const known: ShareFailure[] = ['password', 'expired', 'notyet', 'revoked', 'exhausted', 'gone', 'locked', 'too-large', 'readonly', 'session', 'conflict'];
-		throw new ShareError(known.includes(o.err as ShareFailure) ? (o.err as ShareFailure) : 'corrupt');
+		const err = new ShareError(known.includes(o.err as ShareFailure) ? (o.err as ShareFailure) : 'corrupt');
+		if (Array.isArray(o.pfs)) (err as any).profiles = o.pfs;
+		throw err;
 	}
 	if (typeof o.m !== 'string') throw new ShareError('corrupt');
 	if (o.saved) return { saved: o.m, merged: !!o.mg };
@@ -285,6 +294,7 @@ export function openResponse(keys: LiveKeys, k1: Uint8Array, nonce: Uint8Array, 
 		canEdit: o.w === true,
 		profile: typeof o.p === 'string' ? o.p : '',
 		session: typeof o.s === 'string' ? o.s : '',
+		profiles: Array.isArray(o.pfs) ? (o.pfs as SharedNoteProfileInfo[]) : undefined,
 	};
 }
 

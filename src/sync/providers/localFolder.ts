@@ -30,6 +30,8 @@ export class LocalFolder implements RemoteAPI {
 	private paths = new Map<string, string>(); // id -> absolute path
 	private rootAbs: string;
 
+	private baseAbs: string;
+
 	constructor(
 		base: string,
 		folder: string,
@@ -37,6 +39,7 @@ export class LocalFolder implements RemoteAPI {
 	) {
 		this.fs = node<{ promises: Fs }>('fs').promises;
 		this.path = node<PathMod>('path');
+		this.baseAbs = this.path.resolve(base);
 		this.rootAbs = this.path.resolve(base, ...folder.split('/'));
 		this.folderPath = folder;
 	}
@@ -45,9 +48,18 @@ export class LocalFolder implements RemoteAPI {
 
 	async vaultFolders(): Promise<string[]> {
 		const parent = this.folderPath.split('/').slice(0, -1).join('/');
+		return this.listFolders(parent);
+	}
+
+	async listFolders(parentPath = ''): Promise<string[]> {
+		const norm = parentPath.replace(/^\/+|\/+$/g, '');
+		const dirAbs = norm ? this.path.resolve(this.baseAbs, ...norm.split('/')) : this.baseAbs;
 		try {
-			const entries = await this.fs.readdir(this.path.dirname(this.rootAbs), { withFileTypes: true });
-			return entries.filter((e) => e.isDirectory() && !SKIP.test(e.name)).map((e) => (parent ? `${parent}/${e.name}` : e.name));
+			const entries = await this.fs.readdir(dirAbs, { withFileTypes: true });
+			return entries
+				.filter((e) => e.isDirectory() && !SKIP.test(e.name))
+				.map((e) => (norm ? `${norm}/${e.name}` : e.name))
+				.sort((a, b) => a.localeCompare(b));
 		} catch {
 			return [];
 		}
@@ -218,6 +230,12 @@ export class LocalFolder implements RemoteAPI {
 			await this.fs.mkdir(dir, { recursive: true });
 			await this.fs.rename(p, this.path.join(dir, this.path.basename(p)));
 		}
+		this.paths.delete(id);
+	}
+
+	async permanentDelete(id: string): Promise<void> {
+		const p = this.inside(this.abs(id));
+		await this.fs.rm(p, { recursive: true, force: true });
 		this.paths.delete(id);
 	}
 

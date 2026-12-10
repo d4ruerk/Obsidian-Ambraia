@@ -1,5 +1,6 @@
 import { App, Modal, Notice, Setting, setIcon, TFile } from 'obsidian';
 import { tx } from '../i18n';
+import { DEFAULT_SETTINGS } from '../settings';
 import { confirm, destructive } from '../ui/util';
 import type { SharingFeature } from './feature';
 import { ConflictError, ShareFailure, ShareError } from './format';
@@ -144,7 +145,7 @@ function renderRow(feature: SharingFeature, parent: HTMLElement, r: ShareRecord,
 	text.createDiv({ cls: 'ambraia-share-row-meta', text: (showNote ? tx('creato il {0}', when(r.created)) + ' · ' : '') + range });
 	const actions = head.createDiv({ cls: 'ambraia-share-row-actions' });
 	const btn = (ic: string, label: string, fn: () => void | Promise<void>, danger = false) => {
-		const b = actions.createEl('button', { cls: 'clickable-icon' + (danger ? ' mod-warning' : ''), attr: { 'aria-label': label } });
+		const b = actions.createEl('button', { cls: 'clickable-icon' + (danger ? ' mod-danger' : ''), attr: { 'aria-label': label } });
 		setIcon(b, ic);
 		b.onclick = () => void fn();
 	};
@@ -548,18 +549,35 @@ export class ShareModal extends Modal {
 		setIcon(head.createSpan({ cls: 'ambraia-share-result-icon' }), 'check-circle-2');
 		head.createSpan({ text: tx('Link pronto') });
 		const line = box.createDiv({ cls: 'ambraia-share-result-line' });
-		const input = line.createEl('input', { cls: 'ambraia-share-link', attr: { type: 'text', readonly: '', 'aria-label': tx('Link') } });
+		const inputWrap = line.createDiv({ cls: 'ambraia-share-result-input-wrap' });
+		setIcon(inputWrap.createSpan({ cls: 'ambraia-share-input-icon' }), 'link');
+		const input = inputWrap.createEl('input', { cls: 'ambraia-share-link', attr: { type: 'text', readonly: '', 'aria-label': tx('Link') } });
 		input.value = r.url;
 		input.onclick = () => input.select();
-		const b = line.createEl('button', { cls: 'mod-cta' });
-		setIcon(b.createSpan(), 'copy');
-		b.createSpan({ text: tx('Copia') });
-		b.onclick = () => void copy(r.url);
-		const ul = box.createEl('ul', { cls: 'ambraia-share-tips' });
-		if (r.starts) ul.createEl('li', { text: tx('Il link inizia a funzionare il {0}.', when(r.starts)) });
-		ul.createEl('li', { text: tx('La chiave è dopo il simbolo #: non arriva a nessun server. Condividi il link solo con chi deve leggerlo.') });
-		if (r.profiles.some((p) => p.password)) ul.createEl('li', { text: tx('Invia ogni password per un canale diverso dal link: chi la inserisce entra nel profilo corrispondente.') });
-		ul.createEl('li', { text: tx('Il link si apre mentre uno dei tuoi dispositivi ha Obsidian aperto e non in pausa.') });
+		const b = line.createEl('button', { cls: 'mod-cta ambraia-share-copy-btn' });
+		const bIcon = b.createSpan();
+		setIcon(bIcon, 'copy');
+		const bText = b.createSpan({ text: tx('Copia') });
+		b.onclick = async () => {
+			await copy(r.url);
+			b.addClass('is-copied');
+			setIcon(bIcon, 'check');
+			bText.setText(tx('Copia'));
+			setTimeout(() => {
+				b.removeClass('is-copied');
+				setIcon(bIcon, 'copy');
+			}, 2000);
+		};
+		const tips = box.createDiv({ cls: 'ambraia-share-tips-card' });
+		const addTip = (ic: string, text: string) => {
+			const row = tips.createDiv({ cls: 'ambraia-share-tip-row' });
+			setIcon(row.createSpan({ cls: 'ambraia-share-tip-icon' }), ic);
+			row.createSpan({ cls: 'ambraia-share-tip-text', text });
+		};
+		if (r.starts) addTip('calendar-clock', tx('Il link inizia a funzionare il {0}.', when(r.starts)));
+		addTip('shield-check', tx('La chiave è dopo il simbolo #: non arriva a nessun server. Condividi il link solo con chi deve leggerlo.'));
+		if (r.profiles.some((p) => p.password)) addTip('key-round', tx('Invia ogni password per un canale diverso dal link: chi la inserisce entra nel profilo corrispondente.'));
+		addTip('laptop-2', tx('Il link si apre mentre uno dei tuoi dispositivi ha Obsidian aperto e non in pausa.'));
 		const { buttons } = footerBar(el);
 		buttons.createEl('button', { text: tx('Nuovo link') }).onclick = () => {
 			this.result = null;
@@ -765,5 +783,71 @@ export class OpenShareModal extends Modal {
 
 	onClose() {
 		this.contentEl.empty();
+	}
+}
+
+/** Advanced settings for shared links (Viewer URL and Relay URL). */
+export class ShareAdvancedModal extends Modal {
+	constructor(
+		private plugin: any,
+		private redraw?: () => void,
+	) {
+		super(plugin.app);
+	}
+
+	onOpen() {
+		this.modalEl.addClass('ambraia-share-modal');
+		this.titleEl.empty();
+		const t = this.titleEl.createDiv({ cls: 'ambraia-share-title' });
+		setIcon(t.createSpan({ cls: 'ambraia-share-title-icon' }), 'settings-2');
+		const tt = t.createDiv();
+		tt.createDiv({ cls: 'ambraia-share-title-main', text: tx('Gestisci i link') });
+		tt.createDiv({ cls: 'ambraia-share-title-sub', text: tx('Avanzate') });
+		this.draw();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+
+	private draw() {
+		const el = this.contentEl;
+		el.empty();
+		const s = this.plugin.settings;
+		const url = (name: string, desc: string, key: 'shareViewerUrl' | 'shareRelayUrl') => {
+			const st = new Setting(el).setName(name).setDesc(desc);
+			st.addText((t) => {
+				t.setPlaceholder(DEFAULT_SETTINGS[key]).setValue(s[key]);
+				t.inputEl.addEventListener('change', async () => {
+					const v = t.getValue().trim() || DEFAULT_SETTINGS[key];
+					if (!/^https:\/\/[^\s/]+/i.test(v)) {
+						new Notice(tx('Serve un indirizzo https://'));
+						t.setValue(s[key]);
+						return;
+					}
+					s[key] = key === 'shareRelayUrl' ? v.replace(/\/+$/, '') : v;
+					await this.plugin.saveSettings();
+					this.plugin.shares?.applyServe(true);
+					this.redraw?.();
+				});
+			});
+			st.addExtraButton((b) =>
+				b
+					.setIcon('rotate-ccw')
+					.setTooltip(tx('Ripristina'))
+					.onClick(async () => {
+						s[key] = DEFAULT_SETTINGS[key];
+						await this.plugin.saveSettings();
+						this.plugin.shares?.applyServe(true);
+						this.redraw?.();
+						this.draw();
+					}),
+			);
+		};
+		url(tx('Pagina di lettura'), tx('Pagina web statica che apre i link (non riceve mai le chiavi). Vale per i link creati da ora in poi.'), 'shareViewerUrl');
+		url(tx('Servizio di inoltro'), tx('Server compatibile ntfy che inoltra, cifrate, richieste e risposte dei link. Il servizio pubblico vede gli indirizzi IP e quando i link vengono usati, mai il contenuto. Vale per i link creati da ora in poi.'), 'shareRelayUrl');
+
+		const { buttons } = footerBar(el);
+		buttons.createEl('button', { cls: 'mod-cta', text: tx('Chiudi') }).onclick = () => this.close();
 	}
 }

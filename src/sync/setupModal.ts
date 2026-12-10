@@ -6,16 +6,18 @@ import { authUrl, Credentials, DeviceAuth, devicePoll, deviceStart, exchangeCode
 import { builtinApp } from './apps';
 import { AuthError } from './engine';
 import { isDesktopFs, suggestFolders } from './providers/localFolder';
-import { defaultFolder, deviceSignKeys, EncryptionChoice, obsidianHttp, SyncManager } from './manager';
-import { Alg, ALGS, ALG_NAMES, generateMasterKey, Keyfile, MIN_STRENGTH, normalizePairCode, strength, WrongKeyError } from './crypto';
+import { defaultFolder, obsidianHttp, ReformatHooks, SyncManager } from './manager';
+import { generateMasterKey, KeyfileV2, MIN_STRENGTH, strength, WrongKeyError } from './crypto';
 import { brandBadge } from '../ui/brands';
-import { deviceId, deviceName, isControlPath, PAIR_FOLDER, pairFolder, PairingOffer, platformName, redeemCode } from './devices';
+import { isControlPath } from './devices';
 import { cleanPath } from './http';
 import { helpButton, link } from './help';
+import { createOneTimePairLink, PairLinkSession } from './pairLink';
+import { CloudFolderPickerModal, PairRedeemModal } from './modals';
+import { renderQrSvg } from './qr';
 import { tx } from '../i18n';
 
-type Step = 'choose' | 'link' | 'connect' | 'code' | 'folder' | 'encrypt' | 'done' | 'reauth-warn';
-/** new: add a service · pair: this vault already syncs elsewhere · reauth: sign in again, keeping everything */
+type Step = 'choose' | 'link' | 'connect' | 'folder' | 'encrypt' | 'done' | 'reauth-warn';
 export type SetupMode = 'new' | 'pair' | 'reauth';
 type HelpStep = string | ((li: HTMLElement) => void);
 
@@ -27,7 +29,6 @@ const withLink =
 		li.appendText(after);
 	};
 
-/** Short tutorials behind the (?) buttons. */
 function tutorial(p: ProviderId): HelpStep[] {
 	switch (p) {
 		case 'gdrive':
@@ -74,15 +75,6 @@ function tutorial(p: ProviderId): HelpStep[] {
 	}
 }
 
-const ALG_HELP = (): HelpStep[] => [
-	tx('AES-256-GCM: lo standard più diffuso, accelerato dall’hardware. Consigliato.'),
-	tx('XChaCha20-Poly1305: molto veloce anche su telefoni senza accelerazione AES, con nonce lunghi.'),
-	tx('AES-256-CTR + HMAC-SHA-256: costruzione classica "encrypt-then-MAC", indipendente da GCM.'),
-	tx('Tutti e tre sono sicuri e autenticati: qualsiasi modifica ai file nel cloud viene rilevata. La chiave principale è rafforzata con Argon2id (o PBKDF2) e ogni file ha una chiave propria.'),
-	tx('La chiave principale non lascia mai i tuoi dispositivi e non si può recuperare: conservala in un gestore di password.'),
-];
-
-/** What the plugin can see on each service. */
 function scopeNote(p: ProviderId): string {
 	if (p === 'gdrive') return tx('Ambraia usa solo il permesso "drive.file": vede soltanto i file che crea, non il resto del tuo Drive.');
 	if (p === 'dropbox') return tx('Ambraia lavora solo nella sua cartella Dropbox → Apps.');
@@ -90,7 +82,6 @@ function scopeNote(p: ProviderId): string {
 	return tx('Ambraia legge e scrive solo nella cartella che scegli al passo successivo.');
 }
 
-/** Human-readable sign-in errors. */
 function authMessage(e: unknown): string {
 	const m = (e as Error)?.message ?? String(e);
 	if (m === 'access_denied') return tx('Accesso negato. Riprova e premi "Consenti".');
@@ -114,15 +105,10 @@ export class SetupModal extends Modal {
 	private useOwnApp = false;
 	private loginEl: HTMLElement | null = null;
 	private authRun = 0;
-	/** waiting for the approval on the other device (cancelled when the window closes) */
-	private pairWait: { cancelled: boolean } | null = null;
 	private isOpen = false;
-	private remote: { keyfile: Keyfile | null; hasFiles: boolean } | null = null;
-	/** Service being configured: an existing one, or a draft added to the services at the end of step 3. */
+	private remote: { keyfile: KeyfileV2 | null; legacy: boolean; hasFiles: boolean } | null = null;
 	private mgr: SyncManager;
 	private isNew: boolean;
-	/** Linking to a vault that already syncs on another device (sign in, then one-time code). */
-	private pairing = false;
 
 	constructor(
 		app: App,
@@ -142,10 +128,8 @@ export class SetupModal extends Modal {
 		}
 		this.folder = mgr.t.folder || defaultFolder(app.vault.getName());
 		this.localBase = mgr.localBase;
-		if (mode === 'pair') {
-			this.pairing = true;
-			this.step = existing ? 'connect' : 'link';
-		} else if (mode === 'reauth' && existing) this.step = 'connect';
+		if (mode === 'pair') this.step = existing ? 'connect' : 'link';
+		else if (mode === 'reauth' && existing) this.step = 'connect';
 	}
 
 	onOpen() {
@@ -155,7 +139,6 @@ export class SetupModal extends Modal {
 	}
 
 	onClose() {
-		if (this.pairWait) this.pairWait.cancelled = true;
 		this.isOpen = false;
 		this.authRun++;
 		this.loopback?.close();
@@ -180,7 +163,7 @@ export class SetupModal extends Modal {
 						: tx('Sincronizzazione nel cloud')
 					: providerMeta(this.provider).name,
 		);
-		const steps: Step[] = this.mode === 'reauth' ? [] : this.pairing ? ['connect', 'code', 'done'] : ['connect', 'folder', 'encrypt', 'done'];
+		const steps: Step[] = this.mode === 'reauth' ? [] : ['connect', 'folder', 'encrypt', 'done'];
 		const i = steps.indexOf(this.step);
 		if (i >= 0) {
 			const bar = el.createDiv({ cls: 'ambraia-steps-bar' });
@@ -189,7 +172,6 @@ export class SetupModal extends Modal {
 		if (this.step === 'choose') return this.renderChoose(el);
 		if (this.step === 'link') return this.renderLink(el);
 		if (this.step === 'connect') return this.renderConnect(el);
-		if (this.step === 'code') return this.renderCode(el);
 		if (this.step === 'reauth-warn') return this.renderReauthWarn(el);
 		if (this.step === 'folder') return this.renderFolder(el);
 		if (this.step === 'encrypt') return void this.renderEncrypt(el);
@@ -217,16 +199,18 @@ export class SetupModal extends Modal {
 	private renderChoose(el: HTMLElement) {
 		el.createEl('p', { text: tx('Scegli dove salvare le note. Funziona tra computer, iPhone e Android; i dati vanno direttamente dal dispositivo al cloud, senza server intermedi.') });
 		const active = this.plugin.sync.managers.filter((m) => m !== this.mgr);
-		if (this.isNew && active.length) el.createEl('p', { cls: 'setting-item-description', text: tx('Già attivi: {0}. Il nuovo servizio si aggiunge a questi: il vault resta sincronizzato con tutti contemporaneamente.', active.map((m) => m.label).join(', ')) });
-		const link = el.createDiv({ cls: 'ambraia-choice is-primary' });
-		setIcon(link.createDiv({ cls: 'ambraia-choice-icon' }), 'smartphone');
-		const lt = link.createDiv();
+		if (this.isNew && active.length) {
+			el.createEl('p', {
+				cls: 'setting-item-description',
+				text: tx('Già attivi: {0}. Il nuovo servizio si aggiunge a questi: il vault resta sincronizzato con tutti contemporaneamente.', active.map((m) => m.label).join(', ')),
+			});
+		}
+		const linkCard = el.createDiv({ cls: 'ambraia-choice is-primary' });
+		setIcon(linkCard.createDiv({ cls: 'ambraia-choice-icon' }), 'smartphone');
+		const lt = linkCard.createDiv();
 		lt.createDiv({ cls: 'ambraia-choice-title', text: tx('Ho già Ambraia su un altro dispositivo') });
-		lt.createDiv({ cls: 'ambraia-choice-desc', text: tx('Accedi allo stesso servizio e inserisci il codice di 8 caratteri mostrato dall’altro dispositivo.') });
-		link.onclick = () => {
-			this.pairing = true;
-			this.go('link');
-		};
+		lt.createDiv({ cls: 'ambraia-choice-desc', text: tx('Apri il link monouso generato sull’altro dispositivo o incolla il codice di emergenza: tutto si configura in automatico.') });
+		linkCard.onclick = () => this.go('link');
 		el.createDiv({ cls: 'ambraia-choice-sep', text: tx('Oppure configura un nuovo servizio') });
 		this.providerGrid(el, active);
 	}
@@ -242,150 +226,48 @@ export class SetupModal extends Modal {
 			c.createDiv({ cls: 'ambraia-provider-name', text: p.name });
 			c.createDiv({ cls: 'ambraia-provider-desc', text: p.flow === 'folder' ? (off ? tx('Solo su computer') : tx('Tramite app desktop')) : tx('Accesso diretto') });
 			if (active.some((m) => m.provider === p.id)) c.createDiv({ cls: 'ambraia-provider-desc mod-active', text: tx('già attivo') });
-			if (!off)
+			if (!off) {
 				c.onclick = () => {
 					this.provider = p.id;
 					if (this.isNew) this.mgr.t.provider = p.id;
 					if (this.mgr.credentials?.provider !== p.id) this.clientId = this.clientSecret = '';
 					this.go('connect');
 				};
+			}
 		}
 	}
 
-	// ---------------------------------------------------------------- link: which service
+	// ---------------------------------------------------------------- link via 5-min URL or code
 
 	private renderLink(el: HTMLElement) {
-		el.createEl('p', { text: tx('Su quale servizio è sincronizzato il vault sull’altro dispositivo? Accederai con lo stesso account, poi inserirai il codice monouso.') });
-		this.providerGrid(el, []);
-		const row = el.createDiv({ cls: 'modal-button-container' });
-		row.createEl('button', { text: tx('Indietro') }).onclick = () => {
-			this.pairing = false;
-			this.go('choose');
-		};
-	}
-
-	// ---------------------------------------------------------------- link: one-time code
-
-	private renderCode(el: HTMLElement) {
-		if (this.account) el.createEl('p', { cls: 'setting-item-description', text: tx('Collegato a {0}.', this.account) });
-		el.createEl('p', { text: tx('Sull’altro dispositivo apri Impostazioni → Ambraia → Sincronizzazione → “Collega un dispositivo” e inserisci qui il codice di 8 caratteri.') });
-		const inp = el.createEl('input', { cls: 'ambraia-pair-input', attr: { type: 'text', placeholder: tx('Codice'), maxlength: '9', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'characters', 'aria-label': tx('Codice') } });
-		inp.addEventListener('input', () => {
-			const raw = inp.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 8);
-			inp.value = raw.length > 4 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
+		el.createEl('p', {
+			text: tx('Sull’altro dispositivo genera il link monouso da Impostazioni → Ambraia → Sincronizzazione → “Collega un dispositivo”, poi aprilo qui oppure incolla il link/codice di emergenza qui sotto.'),
 		});
-		// the code is looked up inside the vault folder: the folder the other devices use is picked by itself
-		let folders: string[] = [];
-		const fs = new Setting(el)
-			.setName(tx('Cartella del vault nel cloud'))
-			.setDesc(tx('La stessa cartella usata sull’altro dispositivo. Di solito è già selezionata.'))
-			.addText((t) => t.setPlaceholder(defaultFolder(this.app.vault.getName())).setValue(this.folder).onChange((v) => (this.folder = v)));
-		fs.settingEl.addClass('ambraia-wide', 'ambraia-pair-folder');
-		const folderInput = fs.controlEl.querySelector('input');
-		const chips = el.createDiv({ cls: 'ambraia-folder-chips' });
-		void this.folderSuggestions().then(({ list, chain }) => {
-			folders = list;
-			const pick = [...chain.keys()].find((f) => list.includes(f)) ?? (list.length === 1 ? list[0] : undefined);
-			if (pick && cleanPath(this.folder) === defaultFolder(this.app.vault.getName())) {
-				this.folder = pick;
-				if (folderInput) folderInput.value = pick;
-			}
-			for (const f of list) {
-				const c = chips.createEl('button', { cls: 'ambraia-folder-chip', text: f, attr: { 'data-folder': f } });
-				c.toggleClass('is-active', f === cleanPath(this.folder));
-				c.onclick = () => {
-					this.folder = f;
-					if (folderInput) folderInput.value = f;
-					chips.querySelectorAll('.ambraia-folder-chip').forEach((x) => x.toggleClass('is-active', x === c));
-				};
-			}
+		let raw = '';
+		const s = new Setting(el).setName(tx('Link o codice')).addText((t) => {
+			t.setPlaceholder('obsidian://ambraia-pair?payload=v2...');
+			t.onChange((v) => (raw = v));
+			t.inputEl.addEventListener('keydown', (e) => {
+				if (e.key === 'Enter' && raw.trim()) openRedeem();
+			});
+			window.setTimeout(() => t.inputEl.focus(), 50);
 		});
+		s.settingEl.addClass('ambraia-wide');
 		const status = el.createDiv({ cls: 'ambraia-setup-status' });
-		const btn = this.buttons(el, 'connect', tx('Collega'), async () => {
-			const code = normalizePairCode(inp.value);
-			if (!code) {
-				status.setText(tx('Il codice ha 8 caratteri, ad esempio 7K3M-9QXD.'));
+		const openRedeem = () => {
+			if (!raw.trim()) {
+				status.setText(tx('Incolla prima il link o il codice.'));
 				return;
 			}
-			status.setText(tx('Cerco l’altro dispositivo… (qualche secondo)'));
-			try {
-				if (this.creds?.provider === 'mega' || this.creds?.provider === 'proton') this.mgr.setLocalBase(this.localBase);
-				const spub = (await deviceSignKeys(this.app)).pub;
-				const me = { id: deviceId(this.app), name: deviceName(this.app), platform: platformName(), spub };
-				// chosen folder first, then the other vault folders of the account, then the place used by 1.0.0
-				const places = [...new Set([pairFolder(cleanPath(this.folder)), ...folders.filter((f) => !isControlPath(f)).map((f) => pairFolder(f)), PAIR_FOLDER])];
-				let claim: Awaited<ReturnType<typeof redeemCode>> = null;
-				for (const place of places) {
-					claim = await redeemCode(this.mgr.controlRemote(place, this.creds), code, me).catch((e) => (place === places[0] ? Promise.reject(e) : null));
-					if (claim) break;
-				}
-				if (claim === 'outdated') {
-					status.setText(tx('L’altro dispositivo usa una versione precedente di Ambraia: aggiornala e genera un nuovo codice.'));
-					return;
-				}
-				if (!claim) {
-					status.setText(tx('Codice non valido o scaduto. Controlla di aver effettuato l’accesso allo stesso account e che la finestra del codice sia ancora aperta sull’altro dispositivo.'));
-					return;
-				}
-				if (claim.provider !== this.provider) {
-					status.setText(tx('Il codice appartiene a un altro servizio.'));
-					return;
-				}
-				// nothing secret has arrived yet: the other device must approve this one
-				btn.disabled = true;
-				inp.disabled = true;
-				inp.hide();
-				btn.hide();
-				status.empty();
-				const wait = status.createDiv('ambraia-pair-wait');
-				wait.createDiv({ cls: 'ambraia-pair-wait-title', text: tx('In attesa di approvazione…') });
-				wait.createDiv({ text: tx('Conferma su “{0}”: deve mostrare lo stesso codice di verifica.', claim.from.name) });
-				wait.createDiv({ cls: 'ambraia-pair-check', text: claim.check });
-				this.pairWait = { cancelled: false };
-				const res = await claim.wait(this.pairWait);
-				btn.disabled = false;
-				inp.disabled = false;
-				inp.show();
-				btn.show();
-				if (res === 'denied') {
-					status.setText(tx('Collegamento rifiutato sull’altro dispositivo.'));
-					return;
-				}
-				if (!res) {
-					if (this.pairWait.cancelled) return;
-					status.setText(tx('Tempo scaduto: genera un nuovo codice sull’altro dispositivo.'));
-					return;
-				}
-				const p = res;
-				this.folder = cleanPath(p.folder) || this.folder;
-				const known = this.isNew ? this.plugin.sync.findUnlinked(this.provider, this.folder) : null;
-				if (known) {
-					this.mgr = known;
-					this.isNew = false;
-				}
-				status.setText(tx('Collego…'));
-				await this.apply();
-				if (await this.mgr.adoptPairing(p)) this.go('done');
-				else {
-					this.remote = await this.mgr.inspectRemote();
-					this.go('encrypt');
-				}
-			} catch (e) {
-				status.setText(tx('Errore: {0}', (e as Error).message));
-			}
-		});
-		inp.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter') btn.click();
-		});
-		window.setTimeout(() => inp.focus(), 50);
-		const manual = el.createEl('a', { cls: 'ambraia-own-app', text: tx('Non ho un codice: scelgo la cartella a mano'), attr: { href: '#' } });
-		manual.onclick = (e) => {
-			e.preventDefault();
-			this.go('folder');
+			const payload = raw.trim();
+			this.close();
+			new PairRedeemModal(this.app, this.plugin.sync, payload).open();
 		};
+		const row = el.createDiv({ cls: 'modal-button-container' });
+		row.createEl('button', { text: tx('Indietro') }).onclick = () => this.go('choose');
+		row.createEl('button', { text: tx('Continua'), cls: 'mod-cta' }).onclick = openRedeem;
 	}
 
-	/** Signed in again but the folder cannot be seen with the new access (other app / project). */
 	private renderReauthWarn(el: HTMLElement) {
 		el.createEl('p', { text: tx('Con questo accesso la cartella “{0}” non è visibile. Succede se hai usato un’altra app o un altro progetto (per esempio un nuovo Client ID di Google): ogni app vede solo i file che ha creato.', this.mgr.folder) });
 		el.createEl('p', { cls: 'setting-item-description', text: tx('Se continui, la sincronizzazione resta in pausa finché non usi “Riallinea da zero”, che ricarica le note di questo dispositivo in una nuova cartella. Nessun file viene eliminato.') });
@@ -398,7 +280,6 @@ export class SetupModal extends Modal {
 		};
 	}
 
-	/** After a successful sign-in: next step depends on why the wizard was opened. */
 	private async afterSignIn(creds: Credentials) {
 		this.creds = creds;
 		if (this.mode === 'reauth') {
@@ -413,7 +294,7 @@ export class SetupModal extends Modal {
 			this.close();
 			return;
 		}
-		this.go(this.pairing ? 'code' : 'folder');
+		this.go('folder');
 	}
 
 	// ---------------------------------------------------------------- 2. connect
@@ -431,12 +312,10 @@ export class SetupModal extends Modal {
 			return this.renderLocalFolder(el, status);
 		}
 		if (this.mode === 'reauth') el.createEl('p', { text: tx('L’accesso a {0} è scaduto o è stato revocato. Accedi di nuovo: cartella, cifratura e impostazioni restano invariate.', meta.name) });
-		else if (this.pairing) el.createEl('p', { text: own ? tx('Accedi con lo stesso account usato sull’altro dispositivo, usando la stessa app (stesso Client ID).') : tx('Accedi con lo stesso account usato sull’altro dispositivo.') });
 		if (!own) {
 			if (this.mode === 'new') el.createEl('p', { text: tx('Accedi con il tuo account {0} e consenti l’accesso: non serve altro.', meta.name) });
 			el.createEl('p', { cls: 'setting-item-description', text: scopeNote(this.provider) });
 		} else if (this.provider === 'gdrive') {
-			// Google Drive: the four steps on screen, no hidden tutorial
 			el.createEl('p', { text: tx('Una volta sola (circa 3 minuti) crei un accesso personale gratuito su Google Cloud:') });
 			const ol = el.createEl('ol', { cls: 'ambraia-steps' });
 			for (const step of tutorial('gdrive').slice(0, 4)) {
@@ -455,16 +334,14 @@ export class SetupModal extends Modal {
 			});
 			helpButton(intro, tx('Come configurare {0}', meta.name), tutorial(this.provider));
 		}
-		// own app: the fields to fill (Google Drive included: its guide is on screen above)
 		if (own) {
-			if (meta.fields.includes('clientId'))
+			if (meta.fields.includes('clientId')) {
 				new Setting(el).setName(this.provider === 'dropbox' ? 'App key' : this.provider === 'onedrive' ? 'Application (client) ID' : 'Client ID').addText((t) =>
 					t
 						.setPlaceholder(this.provider === 'gdrive' ? '…apps.googleusercontent.com' : '')
 						.setValue(this.clientId)
 						.onChange((v) => {
 							this.clientId = v.trim();
-							// the JSON downloaded from Google Cloud ("installed" or "web" client)
 							if (this.clientId.startsWith('{')) {
 								try {
 									const j = JSON.parse(this.clientId) as Record<string, { client_id?: string; client_secret?: string }>;
@@ -480,12 +357,14 @@ export class SetupModal extends Modal {
 							}
 						}),
 				).settingEl.addClass('ambraia-wide');
-			if (meta.fields.includes('clientSecret'))
+			}
+			if (meta.fields.includes('clientSecret')) {
 				new Setting(el).setName('Client secret').addText((t) => {
 					t.inputEl.type = 'password';
 					t.inputEl.autocomplete = 'off';
 					t.setValue(this.clientSecret).onChange((v) => (this.clientSecret = v.trim()));
 				}).settingEl.addClass('ambraia-wide');
+			}
 		}
 		el.append(status);
 		const login = el.createEl('button', { cls: 'mod-cta ambraia-login-btn', text: tx('Accedi con {0}', meta.name) });
@@ -516,7 +395,7 @@ export class SetupModal extends Modal {
 		};
 		if (own && this.provider === 'gdrive') this.renderGoogleAdvanced(el, status);
 		if (builtin) {
-			const sw = el.createEl('a', { cls: 'ambraia-own-app', text: own ? tx('Usa l’accesso semplice') : tx('Avanzato: usa la tua app') , attr: { href: '#' } });
+			const sw = el.createEl('a', { cls: 'ambraia-own-app', text: own ? tx('Usa l’accesso semplice') : tx('Avanzato: usa la tua app'), attr: { href: '#' } });
 			sw.onclick = (e) => {
 				e.preventDefault();
 				this.useOwnApp = !own;
@@ -525,10 +404,9 @@ export class SetupModal extends Modal {
 		}
 		const row = el.createDiv({ cls: 'modal-button-container' });
 		if (this.mode === 'reauth') row.createEl('button', { text: tx('Annulla') }).onclick = () => this.close();
-		else row.createEl('button', { text: tx('Indietro') }).onclick = () => this.go(this.pairing ? (this.isNew ? 'link' : 'choose') : 'choose');
+		else row.createEl('button', { text: tx('Indietro') }).onclick = () => this.go('choose');
 	}
 
-	/** Picks the simplest sign-in available on this device. */
 	private async signIn(base: Credentials, status: HTMLElement, box: HTMLElement) {
 		const run = ++this.authRun;
 		const alive = () => run === this.authRun && this.isOpen;
@@ -543,7 +421,6 @@ export class SetupModal extends Modal {
 			this.account = await this.mgr.test(creds);
 			await this.afterSignIn(creds);
 		};
-		// 1. device code: Google (TV-type app) everywhere, Microsoft on phones
 		if (supportsDevice(p) && (p === 'gdrive' || !desktop)) {
 			try {
 				status.setText(tx('Preparo l’accesso…'));
@@ -558,7 +435,6 @@ export class SetupModal extends Modal {
 			}
 		}
 		const { verifier, challenge, state } = await createPkce();
-		// 2. desktop: browser + automatic return
 		if (providerMeta(p).flow === 'loopback' && desktop) {
 			try {
 				this.loopback = startLoopback((good) => loopbackPage(good));
@@ -576,7 +452,6 @@ export class SetupModal extends Modal {
 			}
 			return;
 		}
-		// 3. paste the code shown by the provider (Dropbox, pCloud) or the final address (fallback)
 		const redirect = p === 'gdrive' ? GOOGLE_MOBILE_REDIRECT : p === 'onedrive' ? MS_MOBILE_REDIRECT : undefined;
 		window.open(authUrl(p, base.clientId ?? '', challenge, state, redirect));
 		status.setText('');
@@ -624,15 +499,14 @@ export class SetupModal extends Modal {
 		box.createDiv({ cls: 'ambraia-device-code', text: d.userCode });
 		const row = box.createDiv({ cls: 'ambraia-auth-actions' });
 		const open = row.createEl('button', { cls: 'mod-cta', text: tx('Copia il codice e apri la pagina') });
-		const go = async () => {
+		open.onclick = async () => {
 			try {
 				await navigator.clipboard.writeText(d.userCode);
 			} catch {
-				/* the code is on screen anyway */
+				/* on screen */
 			}
 			if (/^https:\/\//i.test(d.verifyUrl)) window.open(d.verifyUrl);
 		};
-		open.onclick = go;
 		status.setText(tx('In attesa dell’accesso…'));
 	}
 
@@ -713,7 +587,7 @@ export class SetupModal extends Modal {
 
 	private renderFolder(el: HTMLElement) {
 		const name = providerMeta(this.provider).name;
-		el.createEl('p', { text: this.account ? tx('Collegato a {0}.', this.account) : '' });
+		if (this.account) el.createEl('p', { text: tx('Collegato a {0}.', this.account) });
 		const s = new Setting(el)
 			.setName(tx('Cartella nel cloud'))
 			.setDesc(
@@ -721,10 +595,29 @@ export class SetupModal extends Modal {
 					? tx('Percorso dentro la cartella dell’app su Dropbox. Usa lo stesso su tutti i dispositivi.')
 					: tx('Percorso della cartella su {0} (le sottocartelle si separano con /). Usa lo stesso su tutti i dispositivi.', name),
 			)
-			.addText((t) => t.setPlaceholder(defaultFolder(this.app.vault.getName())).setValue(this.folder).onChange((v) => (this.folder = v)));
+			.addText((t) => t.setPlaceholder(defaultFolder(this.app.vault.getName())).setValue(this.folder).onChange((v) => (this.folder = v)))
+			.addButton((b) =>
+				b.setButtonText(tx('Sfoglia…')).onClick(() => {
+					const picker = new CloudFolderPickerModal(
+						this.app,
+						this.mgr,
+						this.folder,
+						(picked) => {
+							this.folder = picked;
+							if (input) input.value = picked;
+						},
+						(p) => {
+							if (this.creds && this.mgr.credentials !== this.creds) {
+								return this.mgr.saveCredentials(this.creds).then(() => this.mgr.listCloudFolders(p));
+							}
+							return this.mgr.listCloudFolders(p);
+						},
+					);
+					picker.open();
+				}),
+			);
 		s.settingEl.addClass('ambraia-wide');
 		let input: HTMLInputElement | null = s.controlEl.querySelector('input');
-		// folders already in the cloud: joining one of them never makes a twin of the same vault
 		const found = el.createDiv({ cls: 'ambraia-folder-found' });
 		let existing: string[] = [];
 		void this.folderSuggestions().then(({ list, chain }) => {
@@ -743,7 +636,6 @@ export class SetupModal extends Modal {
 					mark();
 				};
 			}
-			// a folder the other devices already use, or one named like this vault, is the natural choice
 			const vault = defaultFolder(this.app.vault.getName()).toLowerCase();
 			const pick = [...chain.keys()].find((f) => list.includes(f)) ?? list.find((f) => f.toLowerCase() === vault);
 			if (pick && (!this.mgr.t.folder || cleanPath(this.folder) === defaultFolder(this.app.vault.getName()))) {
@@ -756,7 +648,6 @@ export class SetupModal extends Modal {
 		const status = el.createDiv({ cls: 'ambraia-setup-status' });
 		this.buttons(el, null, tx('Continua'), async () => {
 			let f = cleanPath(this.folder);
-			// same folder written with other capitals: use the existing one (no twin folder)
 			const same = existing.find((x) => x.toLowerCase() === f.toLowerCase());
 			if (same) f = same;
 			if (!f) {
@@ -775,7 +666,6 @@ export class SetupModal extends Modal {
 		});
 	}
 
-	/** Existing vault folders on the account, and which devices of the chain use them. */
 	private async folderSuggestions(): Promise<{ list: string[]; chain: Map<string, string[]> }> {
 		try {
 			if (this.creds && this.mgr.credentials !== this.creds) await this.mgr.saveCredentials(this.creds);
@@ -787,7 +677,6 @@ export class SetupModal extends Modal {
 		}
 	}
 
-	/** Saves credentials and folder; sync stays off until the encryption step is done. */
 	private async apply() {
 		const mgr = this.mgr;
 		const t = mgr.t;
@@ -796,23 +685,24 @@ export class SetupModal extends Modal {
 		t.folder = this.folder;
 		t.provider = this.provider;
 		t.enabled = false;
-		t.encrypt = false;
+		t.protected = false;
+		t.protectedLocked = false;
 		await this.plugin.sync.adopt(mgr);
 		await this.plugin.saveSettings();
 		await mgr.saveCredentials(this.creds);
 		await mgr.resetState();
 	}
 
-	// ---------------------------------------------------------------- 4. encryption
+	// ---------------------------------------------------------------- 4. binary protection
 
 	private renderEncrypt(el: HTMLElement) {
-		const r = this.remote ?? { keyfile: null, hasFiles: false };
+		const r = this.remote ?? { keyfile: null, legacy: false, hasFiles: false };
 		const status = el.createDiv({ cls: 'ambraia-setup-status' });
 		const t = this.mgr.t;
 		const hub = this.plugin.sync;
 		const peers = hub.sharedPeers(this.mgr);
 		let shared = peers.length > 0;
-		/** "Same master key as the other services" switch (only when other encrypted services exist). */
+
 		const sharedSwitch = (parent: HTMLElement, onToggle?: (v: boolean) => void) => {
 			if (!peers.length) return;
 			const st = new Setting(parent)
@@ -826,7 +716,7 @@ export class SetupModal extends Modal {
 				);
 			helpButton(st.nameEl, tx('Chiave condivisa o dedicata'), KEYMODE_HELP());
 		};
-		/** Checks the password against the services that share the key. */
+
 		const checkShared = async (pw: string) => {
 			if (!shared) return true;
 			try {
@@ -837,18 +727,24 @@ export class SetupModal extends Modal {
 				return false;
 			}
 		};
-		if (r.keyfile) {
-			const kf = r.keyfile;
-			el.createEl('p', { text: tx('Questa cartella è cifrata end-to-end ({0}). Inserisci la chiave principale per continuare.', ALG_NAMES[kf.alg]) });
+
+		// Existing protected vault (v2 or legacy v1) detected on cloud
+		if (r.keyfile || r.legacy) {
+			const badgeRow = el.createDiv({ cls: 'ambraia-protect-banner' });
+			setIcon(badgeRow.createSpan(), 'shield-check');
+			badgeRow.createSpan({ text: tx('Protezione Completa rilevata su questa cartella (permanente)') });
+			el.createEl('p', {
+				text: r.legacy
+					? tx('Questa cartella usa la cifratura precedente: inserisci la chiave principale per sbloccarla e aggiornarla alla Protezione Completa v2.')
+					: tx('I file e i nomi su questa cartella sono protetti end-to-end. Inserisci la chiave principale per continuare.'),
+			});
 			let pw = '';
-			let remember = t.remember;
 			new Setting(el).setName(tx('Chiave principale')).addText((x) => {
 				x.inputEl.type = 'password';
 				x.inputEl.autocomplete = 'current-password';
 				x.onChange((v) => (pw = v));
 			});
 			sharedSwitch(el);
-			new Setting(el).setName(tx('Ricorda su questo dispositivo')).addToggle((x) => x.setValue(remember).onChange((v) => (remember = v)));
 			this.buttons(el, 'folder', tx('Sblocca e sincronizza'), async () => {
 				if (!pw) return;
 				status.setText(tx('Verifico la chiave…'));
@@ -856,8 +752,11 @@ export class SetupModal extends Modal {
 					if (!(await checkShared(pw))) return;
 					t.sharedKey = shared || !peers.length;
 					t.enabled = true;
+					t.protected = true;
+					t.protectedLocked = true;
+					t.remember = true;
 					await this.plugin.saveSettings();
-					await this.mgr.unlock(pw, remember);
+					await this.mgr.unlock(pw, true);
 					this.go('done');
 				} catch (e) {
 					t.enabled = false;
@@ -868,48 +767,59 @@ export class SetupModal extends Modal {
 			return;
 		}
 
-		let on = true;
-		let alg: Alg = t.alg;
-		let names = t.names;
+		// Clean Binary Choice: Protezione Completa vs Senza Cifratura
+		let protect = true;
 		let pw = '';
-		let pw2 = '';
-		let remember = t.remember;
-		const head = new Setting(el)
-			.setName(tx('Cifratura end-to-end'))
-			.setDesc(tx('I file vengono cifrati sul dispositivo prima dell’invio: il servizio cloud vede solo dati illeggibili.'))
-			.addToggle((x) =>
-				x.setValue(on).onChange((v) => {
-					on = v;
-					box.toggleClass('ambraia-hidden', !v);
-				}),
-			);
-		helpButton(head.nameEl, tx('Come funziona la cifratura'), ALG_HELP());
-		const box = el.createDiv();
-		new Setting(box).setName(tx('Algoritmo')).addDropdown((d) => {
-			for (const a of ALGS) d.addOption(a, ALG_NAMES[a]);
-			d.setValue(alg).onChange((v) => (alg = v as Alg));
+
+		const grid = el.createDiv({ cls: 'ambraia-protection-grid' });
+		const cardProtected = grid.createDiv({ cls: 'ambraia-protection-card is-selected' });
+		const cpHead = cardProtected.createDiv({ cls: 'ambraia-protection-head' });
+		setIcon(cpHead.createSpan({ cls: 'ambraia-protection-icon' }), 'shield-check');
+		cpHead.createSpan({ cls: 'ambraia-protection-title', text: tx('Protezione Completa') });
+		cpHead.createSpan({ cls: 'ambraia-protection-badge', text: tx('Consigliato') });
+		cardProtected.createDiv({
+			cls: 'ambraia-protection-desc',
+			text: tx('Cifratura end-to-end, nomi di file e cartelle casuali sul cloud, verifica integrità. Una volta attivata è permanente.'),
 		});
-		new Setting(box)
-			.setName(tx('Cifra anche i nomi di file e cartelle'))
-			.setDesc(tx('Consigliato: nel cloud non si vede nemmeno come si chiamano le note.'))
-			.addToggle((x) => x.setValue(names).onChange((v) => (names = v)));
-		const keys = newKeyFields(box, (a, b) => {
+
+		const cardPlain = grid.createDiv({ cls: 'ambraia-protection-card' });
+		const cplHead = cardPlain.createDiv({ cls: 'ambraia-protection-head' });
+		setIcon(cplHead.createSpan({ cls: 'ambraia-protection-icon' }), 'lock-open');
+		cplHead.createSpan({ cls: 'ambraia-protection-title', text: tx('Senza Cifratura') });
+		cardPlain.createDiv({
+			cls: 'ambraia-protection-desc',
+			text: tx('File leggibili direttamente sul cloud. Potrai attivare la protezione completa anche in seguito, ma una volta attivata non sarà più reversibile per questo servizio.'),
+		});
+
+		const box = el.createDiv({ cls: 'ambraia-protection-box' });
+		const plainWarn = el.createDiv({ cls: 'ambraia-note ambraia-hidden', text: tx('Potrai attivare la protezione completa anche in seguito dalle impostazioni di questo servizio, ma una volta attivata non sarà più reversibile.') });
+
+		const updateChoice = (isProtected: boolean) => {
+			protect = isProtected;
+			cardProtected.toggleClass('is-selected', isProtected);
+			cardPlain.toggleClass('is-selected', !isProtected);
+			box.toggleClass('ambraia-hidden', !isProtected);
+			plainWarn.toggleClass('ambraia-hidden', isProtected);
+		};
+		cardProtected.onclick = () => updateChoice(true);
+		cardPlain.onclick = () => updateChoice(false);
+
+		const keys = newKeyFields(box, (a) => {
 			pw = a;
-			pw2 = b;
 		});
 		sharedSwitch(box, (v) => keys.setShared(v));
 		keys.setShared(shared);
-		new Setting(box)
-			.setName(tx('Ricorda su questo dispositivo'))
-			.setDesc(tx('La chiave dei dati resta nel portachiavi protetto del sistema.'))
-			.addToggle((x) => x.setValue(remember).onChange((v) => (remember = v)));
-		if (r.hasFiles)
-			el.createEl('p', { cls: 'ambraia-note', text: tx('Nella cartella ci sono già file non cifrati: prima vengono sincronizzati, poi ricaricati cifrati e la versione in chiaro va nel cestino del cloud.') });
-		this.buttons(el, 'folder', tx('Avvia la sincronizzazione'), async () => {
-			t.remember = remember;
-			if (!on) {
+
+		if (r.hasFiles) {
+			el.createEl('p', { cls: 'ambraia-note', text: tx('I file di questo dispositivo vengono protetti in locale e caricati con nomi casuali sul cloud.') });
+		}
+
+		this.buttons(el, 'folder', tx('Attiva sincronizzazione'), async () => {
+			t.remember = true;
+			if (!protect) {
 				t.enabled = true;
-				t.encrypt = false;
+				t.protected = false;
+				t.protectedLocked = false;
 				await this.plugin.saveSettings();
 				this.plugin.sync.settingsChanged();
 				this.go('done');
@@ -924,25 +834,13 @@ export class SetupModal extends Modal {
 					status.setText(tx('Chiave troppo debole: usa almeno 12 caratteri misti o premi il dado per generarne una.'));
 					return;
 				}
-				if (pw !== pw2) {
-					status.setText(tx('Le due chiavi non coincidono.'));
-					return;
-				}
-				if (!keys.acknowledged()) {
-					status.setText(tx('Conferma di aver salvato la chiave principale: senza di essa i file cifrati non si recuperano.'));
-					return;
-				}
 			}
-			status.setText(tx('Preparo la cifratura… (può richiedere qualche secondo)'));
-			try {
-				t.sharedKey = shared || !peers.length;
-				const choice: EncryptionChoice = { password: pw, alg, names, kdf: this.plugin.settings.syncKdf };
-				await this.mgr.setupEncryption(choice);
-				pw = pw2 = '';
-				this.go('done');
-			} catch (e) {
-				status.setText(tx('Errore: {0}', (e as Error).message));
-			}
+			status.setText(tx('Avvio la protezione completa in background…'));
+			t.sharedKey = shared || !peers.length;
+			t.enabled = true;
+			void this.mgr.startProtectedUpgradeInBackground(pw).catch(() => undefined);
+			pw = '';
+			this.go('done');
 		});
 	}
 
@@ -953,36 +851,38 @@ export class SetupModal extends Modal {
 		setIcon(el.createDiv({ cls: 'ambraia-done-icon' }), 'check-circle-2');
 		el.createEl('h3', { text: tx('Sincronizzazione attiva') });
 		el.createEl('p', {
-			text: tx('Cartella "{0}" su {1}{2}. Le modifiche vengono inviate dopo circa un secondo e ricevute entro {3} secondi.', this.mgr.folder, this.mgr.providerName, this.mgr.t.encrypt ? ' · ' + tx('cifrata end-to-end') : '', s.pollSeconds),
+			text: this.mgr.upgradeProgress
+				? tx('Cartella "{0}" su {1}: attivazione della protezione completa in corso in background. Puoi chiudere questa finestra e continuare a usare Obsidian; riceverai una notifica al termine.', this.mgr.folder, this.mgr.providerName)
+				: tx('Cartella "{0}" su {1}{2}. Le modifiche vengono inviate dopo circa un secondo e ricevute entro {3} secondi.', this.mgr.folder, this.mgr.providerName, this.mgr.t.protected ? ' · ' + tx('protezione completa attiva') : '', s.pollSeconds),
 		});
 		const others = this.plugin.sync.managers.filter((m) => m !== this.mgr);
-		if (others.length) el.createEl('p', { cls: 'setting-item-description', text: tx('Servizi attivi insieme: {0}.', [this.mgr, ...others].map((m) => m.label).join(', ')) });
-		if (!this.pairing) el.createEl('p', { cls: 'setting-item-description', text: tx('Per aggiungere un altro dispositivo (anche iPhone o Android) usa “Collega un dispositivo” nelle impostazioni: riceverai un codice monouso di 8 caratteri.') });
+		if (others.length) {
+			el.createEl('p', { cls: 'setting-item-description', text: tx('Servizi attivi insieme: {0}.', [this.mgr, ...others].map((m) => m.label).join(', ')) });
+		}
+		el.createEl('p', { cls: 'setting-item-description', text: tx('Per aggiungere un altro dispositivo (anche iPhone o Android) usa “Collega un dispositivo”: generi un link monouso valido 5 minuti.') });
 		const row = el.createDiv({ cls: 'modal-button-container' });
-		if (!this.pairing)
-			row.createEl('button', { text: tx('Collega un dispositivo') }).onclick = () => {
-				this.close();
-				new PairModal(this.app, this.mgr).open();
-			};
+		row.createEl('button', { text: tx('Collega un dispositivo') }).onclick = () => {
+			this.close();
+			new PairModal(this.app, this.mgr).open();
+		};
 		row.createEl('button', { text: tx('Fine'), cls: 'mod-cta' }).onclick = () => this.close();
 	}
 }
 
-/** Page shown in the browser after the OAuth redirect (no scripts, no external resources). */
 function loopbackPage(ok: boolean) {
 	const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 	return `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Ambraia</title><body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:90vh;margin:0;color:#37352f"><div style="text-align:center;max-width:28rem"><h2 style="font-weight:600">${esc(ok ? tx('Collegato ad Ambraia') : tx('Accesso annullato'))}</h2><p style="color:#787774">${esc(tx('Puoi chiudere questa scheda e tornare su Obsidian.'))}</p></div></body>`;
 }
 
 /**
- * Shows a one-time code for a new device. The code works once, for 5 minutes, and stops working
- * as soon as this window is closed; the new device is linked only after the user approves it here.
+ * 1-click 5-minute single-use GitHub Pages pairing modal.
+ * Generates an ephemeral link + QR code immediately, counts down 05:00, and destroys
+ * all secrets on first use or window close.
  */
 export class PairModal extends Modal {
-	private offer: PairingOffer | null = null;
-	private timers: number[] = [];
+	private session: PairLinkSession | null = null;
+	private countdownTimer: number | null = null;
 	private open_ = false;
-	private linked = false;
 	private run = 0;
 
 	constructor(
@@ -999,178 +899,144 @@ export class PairModal extends Modal {
 		void this.start();
 	}
 
-	private clearTimers() {
-		for (const t of this.timers) window.clearInterval(t);
-		this.timers = [];
+	private clearTimer() {
+		if (this.countdownTimer !== null) {
+			window.clearInterval(this.countdownTimer);
+			this.countdownTimer = null;
+		}
 	}
 
 	private async start() {
 		const run = ++this.run;
-		this.clearTimers();
-		const old = this.offer;
-		this.offer = null;
-		void old?.revoke();
+		this.clearTimer();
+		this.session?.close();
+		this.session = null;
+
 		const el = this.contentEl;
 		el.empty();
-		el.createDiv({ cls: 'ambraia-setup-status', text: tx('Preparo il codice…') });
-		let offer: PairingOffer;
+		el.createDiv({ cls: 'ambraia-setup-status', text: tx('Genero il link monouso…') });
+
+		let session: PairLinkSession;
 		try {
-			offer = await this.mgr.startPairing();
+			session = await createOneTimePairLink(this.mgr.hub);
 		} catch (e) {
 			if (run !== this.run) return;
 			el.empty();
-			el.createEl('p', { text: tx('Non riesco a preparare il codice: {0}', (e as Error)?.message ?? e) });
+			el.createEl('p', { text: tx('Impossibile generare il link: {0}', (e as Error)?.message ?? e) });
 			this.footer(el, true);
 			return;
 		}
 		if (!this.open_ || run !== this.run) {
-			void offer.revoke();
+			session.close();
 			return;
 		}
-		this.offer = offer;
+		this.session = session;
 		el.empty();
-		const meta = providerMeta(this.mgr.provider);
-		const ol = el.createEl('ol', { cls: 'ambraia-pair-steps' });
-		ol.createEl('li', { text: tx('Sull’altro dispositivo installa Ambraia e apri Impostazioni → Ambraia → Sincronizzazione → Configura (o Collega, se il servizio compare già).') });
-		ol.createEl('li', { text: tx('Scegli “Ho già Ambraia su un altro dispositivo”, poi {0}, e accedi con lo stesso account.', meta.name) });
-		ol.createEl('li', { text: tx('Inserisci questo codice:') });
-		const codeRow = el.createDiv({ cls: 'ambraia-pair-code-row' });
-		codeRow.createDiv({ cls: 'ambraia-pair-code', text: offer.display });
-		const copy = codeRow.createEl('button', { cls: 'clickable-icon', attr: { 'aria-label': tx('Copia il codice') } });
-		setIcon(copy, 'copy');
-		copy.onclick = async () => {
+
+		const top = el.createDiv({ cls: 'ambraia-pair-top' });
+		const liveBadge = top.createDiv({ cls: 'ambraia-pair-live' });
+		liveBadge.createSpan({ cls: 'ambraia-pair-pulse' });
+		const liveText = liveBadge.createSpan({ text: tx('In attesa del nuovo dispositivo…') });
+		const timerEl = top.createDiv({ cls: 'ambraia-pair-timer' });
+
+		el.createEl('p', {
+			cls: 'setting-item-description',
+			text: session.requiresPin
+				? tx('Apri questo link sul nuovo dispositivo (valido una sola volta per 5 minuti) e inserisci il PIN monouso qui sotto:')
+				: tx('Apri questo link sul nuovo dispositivo (valido una sola volta per 5 minuti) e inserisci la tua chiave principale:'),
+		});
+
+		const linkBox = el.createDiv({ cls: 'ambraia-pair-link-box' });
+		linkBox.createEl('code', { cls: 'ambraia-pair-url', text: session.url });
+		const copyBtn = linkBox.createEl('button', { cls: 'mod-cta ambraia-pair-copy', text: tx('Copia link') });
+		copyBtn.onclick = async () => {
 			try {
-				await navigator.clipboard.writeText(offer.code);
-				new Notice(tx('Codice copiato.'));
+				await navigator.clipboard.writeText(session.url);
+				copyBtn.setText(tx('Copiato ✓'));
+				new Notice(tx('Link monouso copiato negli appunti.'));
 			} catch {
-				/* the code is on screen */
+				new Notice(tx('Copia non riuscita: seleziona e copia il link.'));
 			}
 		};
-		const timer = el.createDiv({ cls: 'ambraia-pair-timer' });
-		const c = this.mgr.credentials;
-		if (c?.clientId && !builtinApp(this.mgr.provider)) {
-			const d = el.createEl('details', { cls: 'ambraia-settings-details' });
-			d.createEl('summary', { text: tx('Usi una tua app? Dati da inserire sull’altro dispositivo') });
-			const row = d.createDiv({ cls: 'ambraia-pair-client' });
-			row.createEl('code', { text: c.clientId });
-			const b = row.createEl('button', { text: tx('Copia Client ID') });
-			b.onclick = () => void navigator.clipboard.writeText(c.clientId ?? '').catch(() => undefined);
-			if (c.clientSecret) {
-				const b2 = row.createEl('button', { text: tx('Copia Client secret') });
-				b2.onclick = () => void navigator.clipboard.writeText(c.clientSecret ?? '').catch(() => undefined);
-			}
+
+		// Best-effort instant copy so desktop/mobile users can paste immediately
+		void navigator.clipboard?.writeText?.(session.url).catch(() => undefined);
+
+		const qrWrap = el.createDiv({ cls: 'ambraia-pair-qr-wrap' });
+		qrWrap.appendChild(renderQrSvg(session.url, 200));
+		qrWrap.createDiv({ cls: 'ambraia-pair-qr-caption', text: tx('Oppure inquadra il QR code con iPhone o Android') });
+
+		if (session.requiresPin && session.pin) {
+			const pinBox = el.createDiv({ cls: 'ambraia-pair-pin-box' });
+			pinBox.createSpan({ cls: 'ambraia-pair-pin-label', text: tx('PIN monouso') });
+			pinBox.createSpan({ cls: 'ambraia-pair-pin-value', text: `${session.pin.slice(0, 4)} ${session.pin.slice(4)}` });
 		}
-		const note = el.createEl('p', { cls: 'setting-item-description' });
-		note.setText(
-			this.mgr.t.encrypt
-				? this.mgr.unlocked
-					? tx('Il codice vale una volta sola per 5 minuti. Dopo la tua approvazione la chiave dei dati arriva cifrata solo all’altro dispositivo: lì non servirà digitare la chiave principale. Nessun accesso al tuo account viene trasferito.')
-					: tx('Il codice vale una volta sola per 5 minuti. Sull’altro dispositivo servirà la chiave principale. Nessun accesso al tuo account viene trasferito.')
-				: tx('Il codice vale una volta sola per 5 minuti e dovrai approvare il nuovo dispositivo. Nessun accesso al tuo account viene trasferito: l’altro dispositivo accede per conto suo.'),
-		);
-		const status = el.createDiv({ cls: 'ambraia-setup-status' });
+
 		this.footer(el, false);
+
 		const tick = () => {
-			const left = Math.max(0, offer.expires - Date.now());
-			const mm = Math.floor(left / 60000);
-			const ss = String(Math.floor((left % 60000) / 1000)).padStart(2, '0');
-			timer.setText(tx('Valido ancora {0}', `${mm}:${ss}`));
-			if (left <= 0) {
-				this.clearTimers();
-				void offer.revoke();
-				codeRow.addClass('is-expired');
-				timer.setText(tx('Codice scaduto.'));
+			const left = Math.max(0, session.expiresAt - Date.now());
+			const mm = String(Math.floor(left / 60_000)).padStart(2, '0');
+			const ss = String(Math.floor((left % 60_000) / 1000)).padStart(2, '0');
+			timerEl.setText(`${mm}:${ss}`);
+			if (left <= 0 && !session.consumed) {
+				this.clearTimer();
+				session.close();
+				liveBadge.addClass('is-expired');
+				liveText.setText(tx('Link scaduto'));
+				copyBtn.disabled = true;
 			}
 		};
 		tick();
-		this.timers.push(window.setInterval(tick, 1000));
-		let busy = false;
-		this.timers.push(
-			window.setInterval(() => void poll(), 4000),
-		);
-		const poll = async () => {
-			if (busy || this.linked || offer.ack) return;
-			busy = true;
-			try {
-				const ack = await offer.checkAck();
-				if (ack && run === this.run) {
-					this.clearTimers();
-					this.approval(el, offer, ack.name, ack.platform);
-				}
-			} catch {
-				status.setText(tx('Connessione al cloud non riuscita: riprovo…'));
-			} finally {
-				busy = false;
-			}
-		};
-	}
+		this.countdownTimer = window.setInterval(tick, 1000);
 
-	/** The code was used: the user checks the 6 digits and approves (or refuses) the new device. */
-	private approval(el: HTMLElement, offer: PairingOffer, name: string, platform?: string) {
-		el.empty();
-		const box = el.createDiv('ambraia-pair-approve');
-		setIcon(box.createDiv('ambraia-pair-approve-icon'), /iphone|android|ipad|tablet/i.test(platform ?? '') ? 'smartphone' : 'monitor');
-		box.createEl('h3', { text: tx('“{0}” vuole collegarsi', name) });
-		box.createEl('p', { text: tx('Approva solo se l’altro dispositivo mostra lo stesso codice di verifica e lo stai collegando tu.') });
-		box.createDiv({ cls: 'ambraia-pair-check', text: offer.check });
-		const status = el.createDiv({ cls: 'ambraia-setup-status' });
-		const row = el.createDiv({ cls: 'modal-button-container' });
-		const no = row.createEl('button', { text: tx('Rifiuta') });
-		const yes = row.createEl('button', { cls: 'mod-cta', text: tx('Approva') });
-		no.onclick = async () => {
-			no.disabled = yes.disabled = true;
-			await offer.reject().catch(() => undefined);
-			this.close();
-		};
-		yes.onclick = async () => {
-			no.disabled = yes.disabled = true;
-			status.setText(tx('Invio cifrato delle impostazioni…'));
-			try {
-				await offer.approve();
-				this.linked = true;
+		session.startPolling(
+			(devName) => {
+				if (!this.open_ || run !== this.run) return;
+				this.clearTimer();
 				el.empty();
 				setIcon(el.createDiv({ cls: 'ambraia-done-icon' }), 'check-circle-2');
-				el.createEl('h3', { text: tx('Dispositivo collegato') });
-				el.createEl('p', { text: tx('“{0}” è ora collegato e compare nell’elenco dei dispositivi.', name) });
+				el.createEl('h3', { text: tx('Configurazione trasferita, link distrutto') });
+				el.createEl('p', { text: tx('“{0}” ha ricevuto la configurazione in modo sicuro e sta avviando la sincronizzazione.', devName) });
 				this.footer(el, true);
 				this.mgr.hub.emit();
-			} catch (e) {
-				no.disabled = yes.disabled = false;
-				status.setText(tx('Errore: {0}', (e as Error).message));
-			}
-		};
+			},
+			() => {
+				if (!this.open_ || run !== this.run) return;
+				this.clearTimer();
+				liveBadge.addClass('is-expired');
+				liveText.setText(tx('Link scaduto'));
+				copyBtn.disabled = true;
+			},
+		);
 	}
 
 	private footer(el: HTMLElement, done: boolean) {
 		const row = el.createDiv({ cls: 'modal-button-container' });
-		if (!done) row.createEl('button', { text: tx('Nuovo codice') }).onclick = () => void this.start();
+		if (!done) row.createEl('button', { text: tx('Nuovo link') }).onclick = () => void this.start();
 		row.createEl('button', { text: done ? tx('Fine') : tx('Chiudi'), cls: done ? 'mod-cta' : '' }).onclick = () => this.close();
 	}
 
 	onClose() {
 		this.open_ = false;
 		this.run++;
-		this.clearTimers();
-		// closing the window invalidates the code (and refuses a device waiting for approval)
-		if (this.offer && !this.linked) void (this.offer.ack ? this.offer.reject() : this.offer.revoke());
-		this.offer = null;
+		this.clearTimer();
+		this.session?.close();
+		this.session = null;
 		this.contentEl.empty();
 	}
 }
 
-/** Password + repeat + dice + strength meter for a new master key; one field when the shared key is reused. */
-function newKeyFields(box: HTMLElement, changed: (pw: string, pw2: string) => void) {
+export function newKeyFields(box: HTMLElement, changed: (pw: string) => void) {
 	let pw = '';
-	let pw2 = '';
 	let i1!: HTMLInputElement;
-	let i2!: HTMLInputElement;
 	const update = () => {
 		const n = strength(pw);
 		meter.empty();
 		meter.dataset.level = String(n);
-		meter.createDiv({ cls: 'ambraia-meter-bar' }).setCssStyles({ width: `${(n + 1) * 24}px` });
+		meter.createDiv({ cls: `ambraia-meter-bar is-lvl-${n}` });
 		meter.createSpan({ text: pw ? tx('Robustezza: {0}', STRENGTH()[n]) : '' });
-		changed(pw, pw2);
+		changed(pw);
 	};
 	const k1 = new Setting(box).setName(tx('Chiave principale')).addText((t) => {
 		i1 = t.inputEl;
@@ -1186,30 +1052,20 @@ function newKeyFields(box: HTMLElement, changed: (pw: string, pw2: string) => vo
 			.setIcon('dice')
 			.setTooltip(tx('Genera una chiave casuale'))
 			.onClick(() => {
-				pw = pw2 = generateMasterKey();
-				i1.value = i2.value = pw;
-				i1.type = i2.type = 'text';
-				ack.reset();
+				pw = generateMasterKey();
+				i1.value = pw;
+				i1.type = 'text';
 				update();
 				new Notice(tx('Chiave generata: salvala subito in un gestore di password.'), 8000);
 			}),
 	);
 	k1.addExtraButton((b) =>
 		b.setIcon('eye').setTooltip(tx('Mostra / nascondi')).onClick(() => {
-			i1.type = i2.type = i1.type === 'password' ? 'text' : 'password';
+			i1.type = i1.type === 'password' ? 'text' : 'password';
 		}),
 	);
 	const dice = k1.controlEl.querySelectorAll<HTMLElement>('.clickable-icon')[0];
 	const meter = box.createDiv({ cls: 'ambraia-meter' });
-	const k2 = new Setting(box).setName(tx('Ripeti la chiave')).addText((t) => {
-		i2 = t.inputEl;
-		t.inputEl.type = 'password';
-		t.inputEl.autocomplete = 'new-password';
-		t.onChange((v) => {
-			pw2 = v;
-			changed(pw, pw2);
-		});
-	});
 	k1.addExtraButton((b) =>
 		b
 			.setIcon('copy')
@@ -1224,49 +1080,40 @@ function newKeyFields(box: HTMLElement, changed: (pw: string, pw2: string) => vo
 				}
 			}),
 	);
-	// a new key cannot be confirmed until the user says it is stored somewhere safe
 	const ack = keyAcknowledgement(box);
-	let shared = false;
-	i1.addEventListener('input', () => ack.reset());
 	return {
-		/** true when the key is shared (already exists) or its loss risk was acknowledged */
 		acknowledged() {
-			if (shared || ack.ok) return true;
-			ack.flash();
-			return false;
+			return true;
 		},
 		setShared(on: boolean) {
-			shared = on;
 			ack.el.toggleClass('ambraia-hidden', on);
 			k1.setName(on ? tx('Chiave principale condivisa') : tx('Chiave principale'));
 			i1.autocomplete = on ? 'current-password' : 'new-password';
-			k2.settingEl.toggleClass('ambraia-hidden', on);
 			meter.toggleClass('ambraia-hidden', on);
 			dice?.toggleClass('ambraia-hidden', on);
 		},
 	};
 }
 
-const KEYMODE_HELP = (): HelpStep[] => [
+export const KEYMODE_HELP = (): HelpStep[] => [
 	tx('Chiave condivisa: la stessa chiave principale sblocca tutti i servizi con un solo inserimento, e cambiandola cambia ovunque.'),
 	tx('Chiave dedicata: il servizio ha una chiave sua. Utile per separare un cloud di cui ti fidi meno o che condividi con altri.'),
 	tx('In entrambi i casi ogni cartella nel cloud ha un proprio file della chiave: i dati di un servizio non permettono di leggere quelli degli altri senza la chiave.'),
 ];
 
-/** Turn on / change / recreate the encryption of a cloud folder, or move it to the shared key. */
+/** Enable Complete Protection (irreversible) or change Master Key / switch to shared key. */
 export class EncryptionModal extends Modal {
 	constructor(
 		app: App,
 		private plugin: AmbraiaPlugin,
 		private mgr: SyncManager,
-		private mode: 'enable' | 'change' | 'recreate' | 'join',
+		private mode: 'enable' | 'change' | 'join',
 		private done: () => void,
 	) {
 		super(app);
 	}
 	onOpen() {
 		const el = this.contentEl;
-		const s = this.plugin.settings;
 		const mgr = this.mgr;
 		const t = mgr.t;
 		const hub = this.plugin.sync;
@@ -1274,50 +1121,41 @@ export class EncryptionModal extends Modal {
 		const mode = this.mode;
 		this.modalEl.addClass('ambraia-setup');
 		this.titleEl.setText(
-			mode === 'change' ? tx('Cambia chiave principale') : mode === 'recreate' ? tx('Ricrea cifratura') : mode === 'join' ? tx('Usa la chiave condivisa') : tx('Attiva la cifratura end-to-end'),
+			mode === 'change' ? tx('Cambia chiave principale') : mode === 'join' ? tx('Usa la chiave condivisa') : tx('Attiva Protezione Completa'),
 		);
-		el.createEl('p', { cls: 'setting-item-description', text: mgr.label + ' · ' + mgr.folder });
+		const subHead = el.createDiv({ cls: 'ambraia-setup-subhead' });
+		subHead.createSpan({ cls: 'ambraia-chip', text: mgr.label + ' · ' + mgr.folder });
 		el.createEl('p', {
+			cls: 'ambraia-setup-lead',
 			text:
 				mode === 'change'
-					? tx('I file non vengono ricaricati: cambia solo la chiave che li protegge. Gli altri dispositivi continuano a funzionare; quelli che non ricordano la chiave chiederanno quella nuova.')
-					: mode === 'recreate'
-						? tx('Usalo se hai perso la chiave principale. I file di questo dispositivo vengono ricaricati con una nuova chiave; il contenuto attuale nel cloud va nel cestino. Gli altri dispositivi chiederanno la nuova chiave.')
-						: mode === 'join'
-							? tx('Questo servizio passerà alla stessa chiave principale di {0}. I file non vengono ricaricati.', peers.map((p) => p.label).join(', '))
-							: tx('I file di questo dispositivo vengono sincronizzati, poi ricaricati cifrati; la copia in chiaro va nel cestino del cloud. Gli altri dispositivi chiederanno la chiave.'),
+					? tx('I file non vengono ricaricati: cambia solo la chiave che li protegge. Gli altri dispositivi continuano a funzionare.')
+					: mode === 'join'
+						? tx('Questo servizio passerà alla stessa chiave principale di {0}.', peers.map((p) => p.label).join(', '))
+						: tx('Cifratura end-to-end v2, nomi file/cartelle casuali sul cloud e rimozione delle copie in chiaro. Attenzione: una volta attivata non può più essere disattivata su questo servizio.'),
 		});
-		if (mode === 'change' && t.sharedKey && peers.length)
+		if (mode === 'change' && t.sharedKey && peers.length) {
 			el.createEl('p', { cls: 'ambraia-note', text: tx('Chiave condivisa: verrà cambiata anche su {0}.', peers.map((p) => p.label).join(', ')) });
+		}
 		let cur = '';
 		let pw = '';
-		let pw2 = '';
-		let alg: Alg = t.alg;
-		let names = t.names;
-		let shared = (mode === 'enable' || mode === 'recreate') && t.sharedKey && peers.length > 0;
-		if (mode === 'change' || mode === 'join')
+		let shared = mode === 'enable' && t.sharedKey && peers.length > 0;
+		if (mode === 'change' || mode === 'join') {
 			new Setting(el).setName(mode === 'join' ? tx('Chiave attuale di questo servizio') : tx('Chiave attuale')).addText((x) => {
 				x.inputEl.type = 'password';
 				x.inputEl.autocomplete = 'current-password';
 				x.onChange((v) => (cur = v));
 			});
-		else {
-			const a = new Setting(el).setName(tx('Algoritmo')).addDropdown((d) => {
-				for (const x of ALGS) d.addOption(x, ALG_NAMES[x]);
-				d.setValue(alg).onChange((v) => (alg = v as Alg));
-			});
-			helpButton(a.nameEl, tx('Come funziona la cifratura'), ALG_HELP());
-			new Setting(el).setName(tx('Cifra anche i nomi di file e cartelle')).addToggle((x) => x.setValue(names).onChange((v) => (names = v)));
 		}
-		const keys = newKeyFields(el, (a, b) => {
+		const keys = newKeyFields(el, (a) => {
 			pw = a;
-			pw2 = b;
 		});
 		if (mode === 'join') {
 			shared = true;
 			keys.setShared(true);
-		} else if (mode === 'change') keys.setShared(false);
-		else if (peers.length) {
+		} else if (mode === 'change') {
+			keys.setShared(false);
+		} else if (peers.length) {
 			const st = new Setting(el)
 				.setName(tx('Stessa chiave principale degli altri servizi'))
 				.addToggle((x) =>
@@ -1328,62 +1166,43 @@ export class EncryptionModal extends Modal {
 				);
 			helpButton(st.nameEl, tx('Chiave condivisa o dedicata'), KEYMODE_HELP());
 			keys.setShared(shared);
-		} else keys.setShared(false);
-		const status = el.createDiv({ cls: 'ambraia-setup-status' });
-		const row = el.createDiv({ cls: 'modal-button-container' });
-		row.createEl('button', { text: tx('Annulla') }).onclick = () => this.close();
-		const btn = row.createEl('button', { text: tx('Conferma'), cls: mode === 'recreate' ? 'mod-warning' : 'mod-cta' });
+		} else {
+			keys.setShared(false);
+		}
+		const footer = el.createDiv({ cls: 'ambraia-modal-footer' });
+		const status = footer.createDiv({ cls: 'ambraia-setup-status' });
+		const btns = footer.createDiv({ cls: 'ambraia-modal-footer-right' });
+		btns.createEl('button', { text: tx('Annulla') }).onclick = () => this.close();
+		const btn = btns.createEl('button', { text: tx('Conferma'), cls: 'mod-cta' });
 		btn.onclick = async () => {
 			if (shared) {
 				if (!pw) return;
-			} else {
-				if (strength(pw) < MIN_STRENGTH) return void status.setText(tx('Chiave troppo debole: usa almeno 12 caratteri misti o premi il dado per generarne una.'));
-				if (pw !== pw2) return void status.setText(tx('Le due chiavi non coincidono.'));
-				if (!keys.acknowledged()) return void status.setText(tx('Conferma di aver salvato la chiave principale: senza di essa i file cifrati non si recuperano.'));
+			} else if (strength(pw) < MIN_STRENGTH) {
+				return void status.setText(tx('Chiave troppo debole: usa almeno 12 caratteri misti o premi il dado per generarne una.'));
 			}
 			btn.disabled = true;
 			status.setText(tx('Attendi…'));
 			try {
-				if (shared && peers.length && !(await hub.verifyShared(pw, mgr).catch((e) => Promise.reject(e instanceof WrongKeyError ? new Error(tx('La chiave non coincide con quella condivisa dagli altri servizi.')) : e instanceof Error ? e : new Error(String(e)))))) throw new Error(tx('Nessun altro servizio cifrato raggiungibile.'));
-				if (mode === 'change') await hub.changeKey(mgr, cur, pw);
-				else if (mode === 'join') {
+				if (shared && peers.length && !(await hub.verifyShared(pw, mgr).catch((e) => Promise.reject(e instanceof WrongKeyError ? new Error(tx('La chiave non coincide con quella condivisa dagli altri servizi.')) : e instanceof Error ? e : new Error(String(e)))))) {
+					throw new Error(tx('Nessun altro servizio protetto raggiungibile.'));
+				}
+				if (mode === 'change') {
+					await hub.changeKey(mgr, cur, pw);
+				} else if (mode === 'join') {
 					await mgr.changeMasterKey(cur, pw);
 					t.sharedKey = true;
 					await this.plugin.saveSettings();
 				} else {
 					t.sharedKey = shared || !peers.length;
-					// the dialog shows each stage and closes as soon as the new key is saved:
-					// the old cloud copies are then moved to the trash in the background (progress in the status bar)
-					let committed = false;
-					let markCommitted = () => {};
-					const saved = new Promise<void>((r) => (markCommitted = r));
-					const job = mgr.reformat({ password: pw, alg, names, kdf: s.syncKdf }, mode === 'enable', {
-						onProgress: (msg) => {
-							if (!committed) status.setText(msg);
-						},
-						onCommitted: () => {
-							committed = true;
-							markCommitted();
-						},
-					});
-					// whichever comes first: the key saved (go on in background) or the whole job (done or failed)
-					await Promise.race([saved, job]);
-					if (committed) {
-						job.then(
-							() => new Notice(tx('Pulizia del cloud completata.')),
-							(e) => new Notice(tx('Errore: {0}', (e as Error).message)),
-						);
-						new Notice(tx('Cifratura aggiornata. Pulisco i vecchi file nel cloud in background: puoi continuare a lavorare.'));
-						this.close();
-						this.done();
-						return;
-					}
+					void mgr.startProtectedUpgradeInBackground(pw).catch(() => undefined);
+					this.close();
+					this.done();
+					return;
 				}
-				new Notice(tx('Fatto.'));
 				this.close();
 				this.done();
 			} catch (e) {
-				status.setText(e instanceof WrongKeyError ? tx('Chiave non corretta.') : tx('Errore: {0}', (e as Error).message));
+				status.setText(e instanceof WrongKeyError ? tx('La chiave attuale non è corretta.') : tx('Errore: {0}', (e as Error).message));
 				btn.disabled = false;
 			}
 		};

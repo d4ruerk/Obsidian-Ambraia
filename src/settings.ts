@@ -1,5 +1,4 @@
 import type { ProviderId } from './sync/providers';
-import type { Alg, KdfType } from './sync/crypto';
 
 /** One cloud service the vault is synced with. */
 export interface SyncTarget {
@@ -8,14 +7,20 @@ export interface SyncTarget {
 	/** Folder used on the cloud, e.g. "Ambraia/My vault". */
 	folder: string;
 	enabled: boolean;
-	/** The cloud folder is expected to be end-to-end encrypted. */
-	encrypt: boolean;
-	alg: Alg;
-	names: boolean;
+	/** true = Protezione Completa v2 attiva (cifratura contenuti + nomi casuali + padding + integrità). */
+	protected: boolean;
+	/** Irreversible ratchet: once true, this service can never return to protected = false. */
+	protectedLocked: boolean;
+	/** Unique remote vault identifier for anti-splicing. */
+	vaultId?: string;
 	/** Keep the unlocked data key in the OS secret storage of this device. */
 	remember: boolean;
 	/** true = same master key as the other services, false = dedicated key. */
 	sharedKey: boolean;
+	/** Legacy v1.1.0 fields read only for automatic migration. */
+	encrypt?: boolean;
+	alg?: string;
+	names?: boolean;
 }
 import type { AiModel } from './ai/providers';
 
@@ -46,7 +51,7 @@ export interface DbSavedConfig {
 
 export interface AmbraiaSettings {
 	// Aspetto
-	notionTheme: boolean;
+	ambraiaTheme: boolean;
 	/** Hides the properties block inside notes (CSS only; still editable in the side panel). */
 	hideProperties: boolean;
 	font: 'standard' | 'serif' | 'mono';
@@ -95,8 +100,6 @@ export interface AmbraiaSettings {
 	// Sync
 	/** Cloud services kept in sync at the same time (per device: never overwritten by data.json from other devices). */
 	syncTargets: SyncTarget[];
-	/** Key derivation used for new master keys. */
-	syncKdf: KdfType;
 	language: string;
 	pollSeconds: number;
 	backgroundPollSeconds: number;
@@ -104,6 +107,9 @@ export interface AmbraiaSettings {
 	syncConfigSettings: boolean;
 	syncConfigAppearance: boolean;
 	syncConfigPlugins: boolean;
+	syncNotes: boolean;
+	syncTemplates: boolean;
+	syncExcludedNotes: string[];
 	ignorePatterns: string;
 	maxFileSizeMB: number;
 	syncStatusBar: boolean;
@@ -173,7 +179,7 @@ export interface AmbraiaSettings {
 }
 
 export const DEFAULT_SETTINGS: AmbraiaSettings = {
-	notionTheme: true,
+	ambraiaTheme: true,
 	hideProperties: true,
 	font: 'standard',
 	contentWidth: 'normal',
@@ -205,7 +211,6 @@ export const DEFAULT_SETTINGS: AmbraiaSettings = {
 	optimizeImages: true,
 	folderViews: {},
 	syncTargets: [],
-	syncKdf: 'argon2id',
 	language: 'auto',
 	pollSeconds: 8,
 	backgroundPollSeconds: 60,
@@ -213,13 +218,16 @@ export const DEFAULT_SETTINGS: AmbraiaSettings = {
 	syncConfigSettings: true,
 	syncConfigAppearance: true,
 	syncConfigPlugins: true,
+	syncNotes: true,
+	syncTemplates: true,
+	syncExcludedNotes: [],
 	ignorePatterns: '',
 	maxFileSizeMB: 100,
 	syncStatusBar: true,
 	notifyConflicts: true,
 	conflictMode: 'merge',
 	notifySystem: true,
-	shareViewerUrl: 'https://d4ruerk1.github.io/Obsidian-Ambraia/share/',
+	shareViewerUrl: 'https://d4ruerk.github.io/Obsidian-Ambraia/share/',
 	shareRelayUrl: 'https://ntfy.sh',
 	shareRelayConsent: false,
 	maintenanceVersion: 0,

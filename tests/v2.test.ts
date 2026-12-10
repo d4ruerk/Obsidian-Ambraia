@@ -13,7 +13,7 @@ import { getIconFor, setIconFor } from '../src/ui/util';
 
 installDomShim();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.0.0', dir: '.obsidian/plugins/ambraia' };
+const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.1.0', dir: '.obsidian/plugins/ambraia' };
 let AmbraiaPlugin: any;
 beforeAll(async () => {
 	AmbraiaPlugin = (await import('../src/main')).default;
@@ -237,15 +237,16 @@ describe('calendar quick actions', () => {
 		const day = (moment as any)().format('YYYY-MM-DD');
 		const next = (moment as any)().add(1, 'day').format('YYYY-MM-DD');
 		await view.addTask(day, 'consegna');
-		// tasks added from the calendar go to the "Calendario" folder, not to the daily note
-		const path = `Calendario/${day}.md`;
-		expect(String(app.vault.data.get(path))).toContain(`- [ ] consegna 📅 ${day}`);
+		// tasks added from the calendar go to calendarStore (calendar.json), not to markdown notes
+		expect(plugin.calendarStore.getItemsForDate(day).reminders.some((r: any) => r.title === 'consegna')).toBe(true);
+		expect(app.vault.data.get(`Calendario/${day}.md`)).toBeUndefined();
 		expect(app.vault.data.get(`Diario/${day}.md`)).toBeUndefined();
 		await sleep(60);
 		await view.render();
-		const t = { file: app.vault.getFileByPath(path), line: String(app.vault.data.get(path)).split('\n').findIndex((l: string) => l.includes('consegna')), text: 'consegna', done: false, date: day };
+		const taskNote = await app.vault.create('Attività.md', `- [ ] consegna 📅 ${day}\n`);
+		const t = { file: taskNote, line: 0, text: 'consegna', done: false, date: day };
 		await view.moveTo({ kind: 'task', task: t }, next);
-		expect(String(app.vault.data.get(path))).toContain(`- [ ] consegna 📅 ${next}`);
+		expect(String(app.vault.data.get('Attività.md'))).toContain(`- [ ] consegna 📅 ${next}`);
 		const page = await app.vault.create('Evento.md', `---\ndata: ${day}\n---\n`);
 		await view.moveTo({ kind: 'page', file: page, from: day }, next);
 		expect(String(app.vault.data.get('Evento.md'))).toContain(`data: ${next}`);
@@ -262,13 +263,14 @@ describe('settings', () => {
 		expect(tab.getSettingDefinitions()).toEqual([]); // → Obsidian calls display()
 		tab.display();
 		const tabs = [...tab.containerEl.querySelectorAll('.ambraia-set-tab')] as HTMLElement[];
-		expect(tabs.length).toBe(6);
+		expect(tabs.length).toBe(4);
 		for (const t of tabs) {
 			t.click();
 			const panel = tab.containerEl.querySelector('.ambraia-set-panel')!;
 			expect(panel.querySelectorAll('.setting-item').length, t.textContent!).toBeGreaterThan(0);
 		}
-		expect(tab.containerEl.querySelector('.ambraia-set-footer')!.textContent).toContain('d4ruerk1');
-		expect(tab.containerEl.textContent).toContain('GitHub');
+		expect(tab.containerEl.querySelector('.ambraia-set-footer')!.textContent).toContain('d4ruerk');
+		const footerLinks = Array.from(tab.containerEl.querySelectorAll('.ambraia-set-footer-link'));
+		expect(footerLinks.map((l) => l.textContent?.trim())).toEqual(['Donazione', 'GitHub', 'Note legali', 'Privacy']);
 	});
 });

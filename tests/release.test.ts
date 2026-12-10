@@ -27,7 +27,7 @@ describe.skipIf(!code)('release build', () => {
 		const Plugin = module.exports.default ?? module.exports;
 		expect(typeof Plugin).toBe('function');
 		const app = new FakeApp();
-		const plugin = new Plugin(app, { id: 'ambraia', name: 'Ambraia', version: '1.0.0', dir: '.obsidian/plugins/ambraia' });
+		const plugin = new Plugin(app, { id: 'ambraia', name: 'Ambraia', version: '1.1.0', dir: '.obsidian/plugins/ambraia' });
 		await plugin.onload();
 		await app.workspace.fireLayoutReady();
 		expect(Array.isArray(plugin.settings.syncTargets)).toBe(true);
@@ -51,5 +51,42 @@ describe('store review (1.0.1)', () => {
 	});
 	it('no direct inline style assignments (setCssStyles / setCssProps / CSS classes instead)', () => {
 		expect(src.replace(/style="[^"]*"/g, '')).not.toMatch(/\.style\.[a-zA-Z]+\s*=(?!=)|\.style\.setProperty\(/);
+	});
+	it('metadata, licence (GPL-3.0), GitHub/Obsidian/EU compliance docs, CSP & zero excluded brand word', () => {
+		const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+		const mf = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
+		expect(pkg.license).toBe('GPL-3.0');
+		expect(pkg.version).toBe('1.1.0');
+		expect(mf.version).toBe('1.1.0');
+		expect(mf.isDesktopOnly).toBe(false);
+		for (const doc of ['LICENSE', 'PRIVACY.md', 'LEGAL.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md']) {
+			expect(fs.existsSync(doc), doc).toBe(true);
+		}
+		expect(fs.readFileSync('LICENSE', 'utf8')).toContain('GNU GENERAL PUBLIC LICENSE');
+		for (const html of ['docs/pair/index.html', 'docs/share/index.html']) {
+			const h = fs.readFileSync(html, 'utf8');
+			expect(h).toContain("default-src 'none'");
+			expect(h).toContain('no-referrer');
+			expect(h).toContain('noindex, nofollow');
+		}
+		const forbidden = new RegExp(['no', 'tion'].join(''), 'i');
+		const checkFiles = [
+			...files('src'),
+			...files('tests'),
+			...fs.readdirSync('i18n').map((f) => `i18n/${f}`),
+			...['src/styles.css', 'docs/pair/index.html', 'docs/pair/pair.css', 'docs/pair/pair.js', 'docs/share/index.html', 'docs/share/viewer.css', 'docs/share/viewer.js'],
+			'README.md',
+			'README.it.md',
+			'LEGAL.md',
+			'PRIVACY.md',
+			'SECURITY.md',
+			'THIRD_PARTY_NOTICES.md',
+			'manifest.json',
+			'package.json',
+			'esbuild.config.mjs',
+		];
+		for (const f of checkFiles) {
+			expect(fs.readFileSync(f, 'utf8'), f).not.toMatch(forbidden);
+		}
 	});
 });

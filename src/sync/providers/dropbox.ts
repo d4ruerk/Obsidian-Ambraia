@@ -123,6 +123,20 @@ export class Dropbox implements RemoteAPI {
 		}
 	}
 
+	async listFolders(parentPath = ''): Promise<string[]> {
+		const norm = parentPath.replace(/^\/+|\/+$/g, '');
+		const apiPath = norm ? '/' + norm : '';
+		try {
+			const r = await this.rpc<{ entries: Meta[] }>('files/list_folder', { path: apiPath, recursive: false, include_deleted: false, limit: 200 });
+			return (r.entries ?? [])
+				.filter((e) => e['.tag'] === 'folder')
+				.map((e) => (norm ? `${norm}/${e.name}` : e.name))
+				.sort((a, b) => a.localeCompare(b));
+		} catch {
+			return [];
+		}
+	}
+
 	async createRoot(): Promise<RemoteFile> {
 		const r = await this.rpc<{ metadata: Meta }>('files/create_folder_v2', { path: this.root, autorename: false });
 		this.rootId = r.metadata.id;

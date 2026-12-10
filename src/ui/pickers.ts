@@ -1,14 +1,136 @@
-import { App, getIconIds, Modal, normalizePath, Notice, requestUrl, setIcon, TFile } from 'obsidian';
+import { App, getIconIds, Modal, normalizePath, Notice, setIcon, TFile } from 'obsidian';
 import { EMOJIS, randomEmoji, searchEmoji } from './emoji';
 import { GRADIENTS } from './util';
-import { CoverPhoto, PHOTO_CATEGORIES } from './gallery';
 import { tx } from '../i18n';
 
-/** Icon picker: emoji tab + Lucide icon tab + remove. */
+/** Common Italian search terms mapped to Lucide English icon keywords. */
+const ICON_IT_SYNONYMS: Record<string, string[]> = {
+	aereo: ['plane'],
+	acqua: ['droplet', 'waves'],
+	albero: ['tree'],
+	allarme: ['alarm', 'bell', 'alert', 'siren'],
+	animale: ['dog', 'cat', 'bird', 'fish', 'bug'],
+	appunto: ['file-text', 'sticky-note', 'notebook'],
+	apri: ['folder-open', 'external-link'],
+	archivio: ['archive', 'box'],
+	auto: ['car'],
+	avviso: ['alert', 'bell'],
+	bandiera: ['flag'],
+	batteria: ['battery'],
+	bici: ['bike'],
+	bocca: ['smile'],
+	borsa: ['briefcase', 'shopping-bag'],
+	buio: ['moon'],
+	caffè: ['coffee'],
+	calendario: ['calendar'],
+	campana: ['bell'],
+	carica: ['upload'],
+	carrello: ['shopping-cart'],
+	cartella: ['folder'],
+	casa: ['home'],
+	cerca: ['search'],
+	cestino: ['trash'],
+	chiave: ['key'],
+	cibo: ['utensils', 'apple', 'pizza', 'cake'],
+	codice: ['code', 'terminal', 'braces'],
+	collegamento: ['link'],
+	condividi: ['share'],
+	copia: ['copy'],
+	croce: ['x', 'cross'],
+	cuffie: ['headphones'],
+	cuore: ['heart'],
+	database: ['database'],
+	diario: ['book-open', 'notebook', 'calendar'],
+	documento: ['file-text', 'file'],
+	etichetta: ['tag'],
+	faccina: ['smile', 'frown', 'laugh'],
+	forbici: ['scissors'],
+	foto: ['image', 'camera'],
+	freccia: ['arrow', 'chevron'],
+	frecce: ['arrow', 'arrows', 'chevrons'],
+	fuoco: ['flame'],
+	grafico: ['chart', 'trending'],
+	gruppo: ['users'],
+	idea: ['lightbulb', 'sparkles'],
+	immagine: ['image'],
+	impostazioni: ['settings', 'sliders', 'cog'],
+	incolla: ['clipboard'],
+	lampadina: ['lightbulb'],
+	lavoro: ['briefcase'],
+	libro: ['book'],
+	lista: ['list'],
+	lucchetto: ['lock', 'unlock'],
+	luce: ['sun', 'lightbulb'],
+	luna: ['moon'],
+	mano: ['hand'],
+	mappa: ['map', 'pin'],
+	matita: ['pencil', 'pen'],
+	messaggio: ['message', 'mail'],
+	microfono: ['mic'],
+	mondo: ['globe', 'earth'],
+	musica: ['music'],
+	muto: ['volume-x', 'mic-off'],
+	negozio: ['store', 'shopping-bag'],
+	neve: ['snowflake'],
+	nota: ['file-text', 'sticky-note', 'notebook'],
+	nuvola: ['cloud'],
+	occhio: ['eye'],
+	orologio: ['clock', 'watch'],
+	pagina: ['file', 'file-text'],
+	penna: ['pen', 'pencil'],
+	persona: ['user'],
+	pianeta: ['globe', 'orbit'],
+	pianta: ['sprout', 'leaf', 'flower'],
+	pioggia: ['cloud-rain', 'umbrella'],
+	posta: ['mail', 'inbox'],
+	razzo: ['rocket'],
+	regalo: ['gift'],
+	rete: ['network', 'globe', 'wifi'],
+	ripeti: ['repeat', 'refresh'],
+	salute: ['heart-pulse', 'activity'],
+	salva: ['save'],
+	scarica: ['download'],
+	scienza: ['flask', 'microscope', 'atom'],
+	scudo: ['shield'],
+	segnalibro: ['bookmark'],
+	sincronizza: ['refresh'],
+	soldi: ['coins', 'dollar', 'euro', 'wallet'],
+	sole: ['sun'],
+	spunta: ['check'],
+	stampa: ['printer'],
+	stella: ['star'],
+	suono: ['volume'],
+	tabella: ['table', 'grid'],
+	taglia: ['scissors'],
+	tempo: ['clock', 'timer', 'hourglass'],
+	terminale: ['terminal'],
+	treno: ['train'],
+	trofeo: ['trophy', 'award'],
+	video: ['video', 'film'],
+};
+
+function matchesLucideIcon(id: string, rawQuery: string): boolean {
+	const clean = rawQuery.trim().toLowerCase();
+	if (!clean) return true;
+	const slug = clean.replace(/\s+/g, '-');
+	if (id.includes(slug)) return true;
+	const terms = clean.split(/\s+/).filter(Boolean);
+	return terms.every((term) => {
+		if (id.includes(term)) return true;
+		const syns = ICON_IT_SYNONYMS[term];
+		return !!syns && syns.some((s) => id.includes(s));
+	});
+}
+
+const CHUNK_SIZE = 240;
+
+/** Icon picker: full Unicode emoji tab + full Lucide icon tab + remove. */
 export class IconPicker extends Modal {
 	private tab: 'emoji' | 'icons' = 'emoji';
 	private query = '';
 	private grid!: HTMLElement;
+	private renderSeq = 0;
+	private rafId: number | null = null;
 	constructor(app: App, private onPick: (icon: string | null) => void, private hasIcon = true, private lucideOnly = false) {
 		super(app);
 		if (lucideOnly) this.tab = 'icons';
@@ -62,35 +184,61 @@ export class IconPicker extends Modal {
 		this.onPick(v);
 		this.close();
 	}
+	private cancelBatch() {
+		this.renderSeq++;
+		if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
+			cancelAnimationFrame(this.rafId);
+			this.rafId = null;
+		}
+	}
+	private renderInChunks<T>(items: T[], draw: (item: T) => void) {
+		const seq = this.renderSeq;
+		let idx = 0;
+		const pump = () => {
+			if (seq !== this.renderSeq) return;
+			const end = Math.min(idx + CHUNK_SIZE, items.length);
+			for (; idx < end; idx++) draw(items[idx]);
+			if (idx < items.length) {
+				if (typeof requestAnimationFrame === 'function') this.rafId = requestAnimationFrame(pump);
+				else pump();
+			} else {
+				this.rafId = null;
+			}
+		};
+		pump();
+	}
 	private renderGrid() {
+		this.cancelBatch();
 		this.grid.empty();
 		this.grid.toggleClass('is-icons', this.tab === 'icons');
 		if (this.tab === 'emoji') {
-			const items = searchEmoji(this.query).slice(0, 600);
+			const items = searchEmoji(this.query);
 			if (!items.length && this.query.trim()) {
 				// allow typing/pasting an arbitrary emoji or character
 				const q = this.query.trim();
 				const b = this.grid.createDiv({ cls: 'ambraia-picker-item', text: q });
 				b.onclick = () => this.pick(q);
+				return;
 			}
-			for (const e of items) {
+			this.renderInChunks(items, (e) => {
 				const b = this.grid.createDiv({ cls: 'ambraia-picker-item', text: e.char, attr: { 'aria-label': e.keywords.split(' ')[0] ?? '' } });
 				b.onclick = () => this.pick(e.char);
-			}
+			});
 		} else {
-			const q = this.query.trim().toLowerCase().replace(/\s+/g, '-');
-			const ids = getIconIds()
-				.filter((id) => id.startsWith('lucide-') && (!q || id.includes(q)))
-				.slice(0, 400);
-			for (const id of ids) {
+			const ids = getIconIds().filter((id) => id.startsWith('lucide-') && matchesLucideIcon(id, this.query));
+			if (!ids.length) {
+				this.grid.createDiv({ cls: 'ambraia-empty', text: tx('Nessuna icona trovata') });
+				return;
+			}
+			this.renderInChunks(ids, (id) => {
 				const b = this.grid.createDiv({ cls: 'ambraia-picker-item', attr: { 'aria-label': id.slice(7) } });
 				setIcon(b, id);
 				b.onclick = () => this.pick(id);
-			}
-			if (!ids.length) this.grid.createDiv({ cls: 'ambraia-empty', text: tx('Nessuna icona trovata') });
+			});
 		}
 	}
 	onClose() {
+		this.cancelBatch();
 		this.contentEl.empty();
 	}
 }
@@ -116,22 +264,9 @@ export function pickIcon(app: App, hasIcon = true, lucideOnly = false): Promise<
 	});
 }
 
-const PHOTO_LABELS: Record<string, () => string> = {
-	nature: () => tx('Natura'),
-	water: () => tx('Acqua e mare'),
-	sky: () => tx('Cielo e montagne'),
-	flowers: () => tx('Fiori e piante'),
-	seasons: () => tx('Stagioni'),
-	city: () => tx('Città e architettura'),
-	writing: () => tx('Scrivania e lavoro'),
-	abstract: () => tx('Texture e astratti'),
-	art: () => tx('Arte e colore'),
-	food: () => tx('Cibo e caffè'),
-};
-
-/** Cover picker: colours (gradients), photos, upload, link. */
+/** Cover picker: CSS color gradients, device upload, external link. */
 export class BannerPicker extends Modal {
-	private tab: 'gallery' | 'link' | 'upload' = 'gallery';
+	private tab: 'colors' | 'link' | 'upload' = 'colors';
 	private body!: HTMLElement;
 	constructor(app: App, private sourcePath: string, private onPick: (v: string | null) => void, private hasBanner = true, private optimize = true) {
 		super(app);
@@ -140,7 +275,7 @@ export class BannerPicker extends Modal {
 		this.modalEl.addClass('ambraia-picker', 'ambraia-banner-picker');
 		const top = this.contentEl.createDiv('ambraia-picker-tabs');
 		const tabs: [typeof this.tab, string][] = [
-			['gallery', tx('Galleria')],
+			['colors', tx('Colori')],
 			['upload', tx('Carica')],
 			['link', tx('Link')],
 		];
@@ -171,7 +306,7 @@ export class BannerPicker extends Modal {
 	private render() {
 		const b = this.body;
 		b.empty();
-		if (this.tab === 'gallery') {
+		if (this.tab === 'colors') {
 			b.createDiv({ cls: 'ambraia-picker-label', text: tx('Colori') });
 			const g = b.createDiv('ambraia-cover-grid');
 			GRADIENTS.forEach((css, i) => {
@@ -179,16 +314,6 @@ export class BannerPicker extends Modal {
 				c.setCssStyles({ background: css });
 				c.onclick = () => this.pick(`gradient:${i}`);
 			});
-			for (const cat of PHOTO_CATEGORIES) {
-				b.createDiv({ cls: 'ambraia-picker-label', text: PHOTO_LABELS[cat.id]?.() ?? cat.label });
-				const grid = b.createDiv('ambraia-cover-grid is-photos');
-				for (const p of cat.photos) {
-					const c = grid.createDiv({ cls: 'ambraia-cover-swatch is-photo', attr: { role: 'button', tabindex: '0', 'aria-label': tx('Foto di {0} (Unsplash)', p.author) } });
-					c.setCssStyles({ backgroundImage: `url("${p.thumb}")` });
-					c.onclick = () => void this.pickPhoto(p, c);
-				}
-			}
-			b.createDiv({ cls: 'ambraia-picker-note', text: tx('Foto con licenza Unsplash, scaricate da picsum.photos solo quando ne scegli una e salvate tra gli allegati della nota.') });
 		} else if (this.tab === 'link') {
 			const input = b.createEl('input', { type: 'url', cls: 'ambraia-picker-search', attr: { placeholder: tx('Incolla il link di un’immagine (https://…)') } });
 			const btn = b.createEl('button', { text: tx('Usa questo link'), cls: 'mod-cta' });
@@ -207,8 +332,8 @@ export class BannerPicker extends Modal {
 			const upload = async (f: File | undefined | null) => {
 				if (!f) return;
 				try {
-					const saved = await saveAttachment(this.app, f, this.sourcePath, this.optimize);
-					this.pick(this.linkTo(saved));
+					const dataUrl = await fileToDataUrl(f, f.name || 'image.png', this.optimize);
+					this.pick(dataUrl);
 				} catch (e) {
 					new Notice(tx('Caricamento non riuscito: ') + (e instanceof Error ? e.message : String(e)));
 				}
@@ -226,27 +351,6 @@ export class BannerPicker extends Modal {
 			});
 		}
 	}
-	/** Downloads the chosen photo once (cover-<id>.webp in the attachments) and links it. */
-	private async pickPhoto(p: CoverPhoto, el: HTMLElement) {
-		const name = `cover-${p.id}`;
-		const existing = this.app.vault.getFiles().find((f) => f.basename === name && /^(webp|jpe?g)$/.test(f.extension));
-		if (existing) return this.pick(this.linkTo(existing));
-		el.addClass('is-loading');
-		try {
-			const r = await requestUrl({ url: `https://picsum.photos/id/${p.id}/1800/600.webp`, throw: false });
-			if (r.status !== 200 || !r.arrayBuffer.byteLength || r.arrayBuffer.byteLength > 8_000_000) throw new Error(`HTTP ${r.status}`);
-			const type = (r.headers['content-type'] || r.headers['Content-Type'] || '').toLowerCase();
-			const ext = type.includes('webp') ? 'webp' : 'jpg';
-			if (!/^image\//.test(type || 'image/')) throw new Error(tx('risposta non valida'));
-			const fm = this.app.fileManager as unknown as { getAvailablePathForAttachment(name: string, src: string): Promise<string> };
-			const path = normalizePath(await fm.getAvailablePathForAttachment(`${name}.${ext}`, this.sourcePath));
-			const f = await this.app.vault.createBinary(path, r.arrayBuffer);
-			this.pick(this.linkTo(f));
-		} catch (e) {
-			el.removeClass('is-loading');
-			new Notice(tx('Impossibile scaricare la foto: ') + (e instanceof Error ? e.message : String(e)));
-		}
-	}
 
 	private linkTo(f: TFile): string {
 		return `[[${this.app.metadataCache.fileToLinktext(f, this.sourcePath, false)}]]`;
@@ -254,6 +358,22 @@ export class BannerPicker extends Modal {
 	onClose() {
 		this.contentEl.empty();
 	}
+}
+
+export function toBase64(buf: ArrayBuffer): string {
+	const bytes = new Uint8Array(buf);
+	let binary = '';
+	const chunk = 0x8000;
+	for (let i = 0; i < bytes.length; i += chunk) {
+		binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk) as unknown as number[]);
+	}
+	return btoa(binary);
+}
+
+export async function fileToDataUrl(f: Blob, name: string, optimize = true): Promise<string> {
+	const { data, ext } = optimize ? await optimizeImage(f, name) : { data: await f.arrayBuffer(), ext: (name.split('.').pop() || 'png').toLowerCase() };
+	const mime = ext === 'webp' ? 'image/webp' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'png' ? 'image/png' : 'image/webp';
+	return `data:${mime};base64,${toBase64(data)}`;
 }
 
 /**
