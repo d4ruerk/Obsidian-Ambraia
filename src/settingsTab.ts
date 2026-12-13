@@ -112,11 +112,21 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 	}
 
 	/**
-	 * Empty on purpose: with no declarative definitions Obsidian calls display(), which draws
-	 * the sections as horizontal tabs (first one already open) instead of a vertical list of pages.
+	 * Renders Ambraia's tabbed settings via Obsidian 1.13+ declarative API instead of deprecated display().
 	 */
 	getSettingDefinitions(): SettingDefinitionItem[] {
-		return [];
+		return [
+			{
+				name: '',
+				render: (setting) => {
+					setting.settingEl.remove();
+					this.render();
+					return () => {
+						document.body.removeClass('ambraia-settings-hover');
+					};
+				},
+			},
+		];
 	}
 
 	private sections(): { id: SectionId; icon: string; name: string; desc: string; draw: (el: HTMLElement) => void }[] {
@@ -126,11 +136,6 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 			{ id: 'sync', icon: 'refresh-cw', name: tx('Sincronizzazione'), desc: tx('Servizi cloud, cifratura end-to-end e dispositivi.'), draw: (el) => this.syncTab(el) },
 			{ id: 'ai', icon: 'sparkles', name: tx('AI'), desc: tx('Assistente AI facoltativo, modelli e privacy.'), draw: (el) => renderAiSettings(el, this.plugin, this.redraw) },
 		];
-	}
-
-	/** Floating tab bar + the open section + the credits row. */
-	display(): void {
-		this.render();
 	}
 
 	private render(): void {

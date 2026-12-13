@@ -4,11 +4,11 @@
  * fragment, which browsers never send to a server. No cookies, no storage, no analytics, no
  * third-party resources (enforced by the page's Content-Security-Policy).
  */
-import { openLink, OpenedLink } from './client';
-import { shareableMarkdown } from './content';
-import { ConflictError, fragmentOf, isLink, ShareError, ShareFailure } from './format';
-import { renderMarkdown } from './markdown';
-import type { RelayHttp } from './relay';
+import { openLink, OpenedLink } from '../../src/share/client';
+import { shareableMarkdown } from '../../src/share/content';
+import { ConflictError, fragmentOf, isLink, ShareError, ShareFailure } from '../../src/share/format';
+import { renderMarkdown } from '../../src/share/markdown';
+import type { RelayHttp } from '../../src/share/relay';
 
 const IT = /^it\b/i.test(navigator.language || '');
 const T = {

@@ -1,6 +1,6 @@
 {
   "name": "ambraia",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Add page icons and covers, databases, a calendar, templates, slash and @ menus, optional end-to-end encrypted multi-cloud sync and an optional AI assistant (off by default).",
   "main": "main.js",
   "author": "d4ruerk",
@@ -20,7 +20,7 @@
     "ai"
   ],
   "scripts": {
-    "build": "tsc --noEmit && node esbuild.config.mjs production",
+    "build": "tsc --noEmit && tsc -p tsconfig.web.json --noEmit && node esbuild.config.mjs production",
     "release": "npm run build && node scripts/release.mjs",
     "dev": "node esbuild.config.mjs",
     "test": "vitest run",
