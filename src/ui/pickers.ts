@@ -199,7 +199,7 @@ export class IconPicker extends Modal {
 			const end = Math.min(idx + CHUNK_SIZE, items.length);
 			for (; idx < end; idx++) draw(items[idx]);
 			if (idx < items.length) {
-				if (typeof requestAnimationFrame === 'function') this.rafId = requestAnimationFrame(pump);
+				if (typeof window.requestAnimationFrame === 'function') this.rafId = window.requestAnimationFrame(pump);
 				else pump();
 			} else {
 				this.rafId = null;

@@ -1,4 +1,4 @@
-import { App, Modal, Notice, setIcon } from 'obsidian';
+import { App, Modal, setIcon } from 'obsidian';
 import type AmbraiaPlugin from './main';
 import { tx } from './i18n';
 

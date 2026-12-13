@@ -86,7 +86,7 @@ export class Relay {
 		let closed = false;
 		let last = opts.since ?? '';
 		let ws: WebSocket | null = null;
-		let timer: ReturnType<typeof setTimeout> | null = null;
+		let timer: number | null = null;
 		let backoff = 3000;
 		const seen = new Set<string>();
 		const deliver = (m: RelayMessage) => {
@@ -109,7 +109,7 @@ export class Relay {
 			} catch {
 				backoff = Math.min(backoff * 2, 120_000);
 			}
-			if (!closed) timer = setTimeout(() => void poll(), Math.max(opts.pollMs ?? 15_000, backoff === 3000 ? 0 : backoff));
+			if (!closed) timer = window.setTimeout(() => void poll(), Math.max(opts.pollMs ?? 15_000, backoff === 3000 ? 0 : backoff));
 		};
 		const connect = () => {
 			if (closed) return;
@@ -137,7 +137,7 @@ export class Relay {
 				if (closed) return;
 				// sockets refused (proxy, policy): polling from now on
 				if (!opened && backoff >= 48_000) return void poll();
-				timer = setTimeout(connect, backoff);
+				timer = window.setTimeout(connect, backoff);
 				backoff = Math.min(backoff * 2, 120_000);
 			};
 			ws.onerror = () => ws?.close();
@@ -146,7 +146,7 @@ export class Relay {
 		return {
 			close() {
 				closed = true;
-				if (timer) clearTimeout(timer);
+				if (timer) window.clearTimeout(timer);
 				try {
 					ws?.close();
 				} catch {

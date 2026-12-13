@@ -20,7 +20,7 @@ export const SAVE_TIMEOUT = 60_000;
 export interface OpenedLink {
 	note: SharedNote;
 	/** sends a change; resolves with the text now in the vault (merged with other changes) */
-	save?(base: string, text: string, o?: { timeoutMs?: number }): Promise<{ text: string; merged: boolean }>;
+	save?: (base: string, text: string, o?: { timeoutMs?: number }) => Promise<{ text: string; merged: boolean }>;
 }
 
 interface Ctx {
@@ -38,7 +38,7 @@ function ask(c: Ctx, opts: { session?: string; edit?: LiveEdit }, timeoutMs: num
 		const finish = (fn: () => void) => {
 			if (done) return;
 			done = true;
-			clearTimeout(timer);
+			window.clearTimeout(timer);
 			sub.close();
 			fn();
 		};
@@ -57,7 +57,7 @@ function ask(c: Ctx, opts: { session?: string; edit?: LiveEdit }, timeoutMs: num
 		// listen first, then ask: an answer can never arrive before the subscription
 		const since = String(Math.floor(Date.now() / 1000) - 5);
 		const sub = c.relay.subscribe([req.replyTopic], onMessage, { since, socket: c.o.socket, pollMs: c.o.pollMs ?? 5000 });
-		const timer = setTimeout(() => finish(() => reject(new ShareError('offline'))), timeoutMs);
+		const timer = window.setTimeout(() => finish(() => reject(new ShareError('offline'))), timeoutMs);
 		c.relay.publish(c.keys.topic, req.body).catch(() => finish(() => reject(new ShareError('offline'))));
 	});
 }

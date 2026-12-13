@@ -69,8 +69,8 @@ export class Maintenance {
 			}
 		};
 		const t = window.setTimeout(() => {
-			const idle = (window as unknown as { requestIdleCallback?(cb: () => void, o?: { timeout: number }): number }).requestIdleCallback;
-			if (idle) idle(() => void go(), { timeout: 30_000 });
+			const win = window as unknown as { requestIdleCallback?(cb: () => void, o?: { timeout: number }): number };
+			if (typeof win.requestIdleCallback === 'function') win.requestIdleCallback(() => void go(), { timeout: 30_000 });
 			else void go();
 		}, delay);
 		this.plugin.register(() => window.clearTimeout(t));

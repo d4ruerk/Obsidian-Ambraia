@@ -338,10 +338,10 @@ export class DeviceRegistry {
 	// ---------------------------------------------------------------- trust
 
 	private trustState(): TrustState {
-		const t = this.keys.trust() as (TrustState & { v?: number; members?: Record<string, unknown> }) | null;
+		const t = this.keys.trust();
 		if (t && (t.v === 2 || (t.v as number) === 1) && t.members && t.revoked) {
 			const members: Record<string, number> = {};
-			for (const [k, v] of Object.entries(t.members)) members[k] = typeof v === 'number' ? v : Date.now();
+			for (const [k, v] of Object.entries(t.members as Record<string, unknown>)) members[k] = typeof v === 'number' ? v : Date.now();
 			return { v: 2, members, revoked: { ...t.revoked }, restored: { ...(t.restored ?? {}) } };
 		}
 		return emptyTrust();

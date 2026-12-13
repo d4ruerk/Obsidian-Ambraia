@@ -113,9 +113,8 @@ export class ObsidianLocal implements LocalFS {
 			if (f instanceof TFile) out.push({ path: f.path, isFolder: false, mtime: f.stat.mtime, size: f.stat.size });
 			else if (f instanceof TFolder) out.push({ path: f.path, isFolder: true, mtime: 0, size: 0 });
 		}
-		if (this.opts.configSettings || this.opts.configAppearance || this.opts.configPlugins || true) {
-			await this.listConfig(this.configDir, out, 0);
-		}
+		// Always scan configDir because per-subpath sync toggles are evaluated in isIgnored().
+		await this.listConfig(this.configDir, out, 0);
 		return out;
 	}
 
@@ -196,7 +195,10 @@ export class ObsidianLocal implements LocalFS {
 			await this.app.vault.adapter.writeBinary(p, data);
 			if (p.endsWith('calendar.json')) {
 				try {
-					const am = (this.app as any).plugins?.plugins?.ambraia;
+					interface PluginHost {
+						plugins?: { plugins?: { ambraia?: { calendarStore?: { load(): Promise<void> } } } };
+					}
+					const am = (this.app as unknown as PluginHost).plugins?.plugins?.ambraia;
 					if (am?.calendarStore) void am.calendarStore.load();
 				} catch {
 					/* ignore */

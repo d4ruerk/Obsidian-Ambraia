@@ -1,5 +1,5 @@
 import { CONFLICT_COPY } from './tidy';
-import { BaseEntry, emptyReport, HttpError, LocalEntry, LocalFS, RemoteFile, SyncReport, SyncState } from './types';
+import { BaseEntry, emptyReport, HttpError, LocalEntry, LocalFS, SyncReport, SyncState } from './types';
 import { sha256Hex, randomHex } from './crypto';
 import {
 	applyVfsDeltas,
@@ -200,7 +200,7 @@ export class VfsSyncEngine {
 		this.state.rootId = root.id;
 		const inv: VfsRemoteInventory = await this.remote.scanInventory(root.id);
 
-		const vfs: VfsState = JSON.parse(JSON.stringify(this.state.vfs ?? emptyVfsState(this.remote.vaultId)));
+		const vfs = JSON.parse(JSON.stringify(this.state.vfs ?? emptyVfsState(this.remote.vaultId))) as VfsState;
 		const appliedSet = new Set(vfs.appliedDeltas);
 		const outbound = new Map<string, VfsNode>();
 		this.baseRollback = new Map();
@@ -961,11 +961,12 @@ export class VfsSyncEngine {
 			this.report.retry.push(a.path);
 			return;
 		}
-		const sha = await sha256Hex(result);
+		const bytes = result;
+		const sha = await sha256Hex(bytes);
 		if (sha !== localSha) {
 			await this.vaultLock(async () => {
 				this.opts.onLocalWrite?.(a.path, sha);
-				await this.local.write(a.path, result!);
+				await this.local.write(a.path, bytes);
 			});
 		}
 

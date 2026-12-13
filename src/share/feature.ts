@@ -25,14 +25,13 @@ export class SharingFeature {
 			relayUrl: () => plugin.settings.shareRelayUrl,
 			deviceName: () => deviceName(plugin.app),
 		});
-		// eslint-disable-next-line @typescript-eslint/no-this-alias
-		const self = this;
+		const getSocket = () => this.socket;
 		this.server = new LiveServer(this.store, {
 			read: (p, edit) => this.read(p, edit),
 			applyEdit: (p, base, text) => this.applyEdit(p, base, text),
 			http: (r) => this.http(r),
 			get socket() {
-				return self.socket;
+				return getSocket();
 			},
 		});
 		this.store.onChange(() => this.server.refresh());

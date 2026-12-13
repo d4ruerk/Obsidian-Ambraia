@@ -591,11 +591,21 @@ export class SyncHub {
 	}
 }
 
+interface InternalSyncPlugin {
+	vaultId?: unknown;
+}
+
+interface InternalPluginsHost {
+	internalPlugins?: {
+		getEnabledPluginById?(id: string): InternalSyncPlugin | null;
+		plugins?: { sync?: { enabled?: boolean; instance?: InternalSyncPlugin } };
+	};
+}
+
 /** True when Obsidian's own Sync core plugin is enabled and linked to a remote vault. */
 export function obsidianSyncActive(app: App): boolean {
 	try {
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any
-		const ip = (app as any).internalPlugins;
+		const ip = (app as unknown as InternalPluginsHost).internalPlugins;
 		const p = ip?.getEnabledPluginById?.('sync') ?? (ip?.plugins?.sync?.enabled ? ip.plugins.sync.instance : null);
 		if (!p) return false;
 		// only a plugin linked to a remote vault counts: when that cannot be told, it is treated as not in use

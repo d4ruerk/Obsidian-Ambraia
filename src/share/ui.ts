@@ -1,4 +1,5 @@
 import { App, Modal, Notice, Setting, setIcon, TFile } from 'obsidian';
+import type AmbraiaPlugin from '../main';
 import { tx } from '../i18n';
 import { DEFAULT_SETTINGS } from '../settings';
 import { confirm, destructive } from '../ui/util';
@@ -563,7 +564,7 @@ export class ShareModal extends Modal {
 			b.addClass('is-copied');
 			setIcon(bIcon, 'check');
 			bText.setText(tx('Copia'));
-			setTimeout(() => {
+			window.setTimeout(() => {
 				b.removeClass('is-copied');
 				setIcon(bIcon, 'copy');
 			}, 2000);
@@ -789,7 +790,7 @@ export class OpenShareModal extends Modal {
 /** Advanced settings for shared links (Viewer URL and Relay URL). */
 export class ShareAdvancedModal extends Modal {
 	constructor(
-		private plugin: any,
+		private plugin: AmbraiaPlugin,
 		private redraw?: () => void,
 	) {
 		super(plugin.app);
@@ -818,17 +819,19 @@ export class ShareAdvancedModal extends Modal {
 			const st = new Setting(el).setName(name).setDesc(desc);
 			st.addText((t) => {
 				t.setPlaceholder(DEFAULT_SETTINGS[key]).setValue(s[key]);
-				t.inputEl.addEventListener('change', async () => {
-					const v = t.getValue().trim() || DEFAULT_SETTINGS[key];
-					if (!/^https:\/\/[^\s/]+/i.test(v)) {
-						new Notice(tx('Serve un indirizzo https://'));
-						t.setValue(s[key]);
-						return;
-					}
-					s[key] = key === 'shareRelayUrl' ? v.replace(/\/+$/, '') : v;
-					await this.plugin.saveSettings();
-					this.plugin.shares?.applyServe(true);
-					this.redraw?.();
+				t.inputEl.addEventListener('change', () => {
+					void (async () => {
+						const v = t.getValue().trim() || DEFAULT_SETTINGS[key];
+						if (!/^https:\/\/[^\s/]+/i.test(v)) {
+							new Notice(tx('Serve un indirizzo https://'));
+							t.setValue(s[key]);
+							return;
+						}
+						s[key] = key === 'shareRelayUrl' ? v.replace(/\/+$/, '') : v;
+						await this.plugin.saveSettings();
+						this.plugin.shares?.applyServe(true);
+						this.redraw?.();
+					})();
 				});
 			});
 			st.addExtraButton((b) =>

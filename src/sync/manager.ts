@@ -12,7 +12,6 @@ import {
 	EncryptionStateError,
 	PlainGuardRemote,
 	readAnyKeyfile,
-	readKeyfileLegacy,
 	readKeyfileV2,
 	VfsRemoteStorage,
 	writeKeyfileV2,
@@ -34,7 +33,7 @@ import {
 	unlockKeyfileLegacy,
 	unlockVaultKeyfileV2,
 } from './crypto';
-import { emptyVfsState, newNodeId, normalizeVfsPath, VfsNode, VfsSnapshot } from './vfs';
+import { emptyVfsState, newNodeId, normalizeVfsPath, VfsSnapshot } from './vfs';
 import {
 	DeviceCommand,
 	DeviceIntro,
@@ -42,7 +41,6 @@ import {
 	deviceId,
 	deviceName,
 	devicesFolder,
-	emptyTrust,
 	isControlPath,
 	legacyDevicesFolder,
 	moveLegacyRegistry,

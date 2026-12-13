@@ -27,19 +27,20 @@ function fmtCountdown(ms: number): string {
 	return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+const $ = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] => {
+	const e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (text !== undefined) e.textContent = text;
+	return e;
+};
+
 function renderError(title: string, msg: string) {
 	if (!app) return;
 	app.textContent = '';
-	const card = document.createElement('section');
-	card.className = 'card';
-	const badge = document.createElement('span');
-	badge.className = 'badge is-expired';
-	badge.textContent = t('Non valido', 'Unavailable');
-	const h1 = document.createElement('h1');
-	h1.textContent = title;
-	const p = document.createElement('p');
-	p.className = 'muted';
-	p.textContent = msg;
+	const card = $('section', 'card');
+	const badge = $('span', 'badge is-expired', t('Non valido', 'Unavailable'));
+	const h1 = $('h1', undefined, title);
+	const p = $('p', 'muted', msg);
 	card.append(badge, h1, p);
 	app.appendChild(card);
 }
@@ -80,60 +81,63 @@ function main() {
 
 	const obsidianUri = `obsidian://ambraia-pair?payload=${encodeURIComponent(parsed.raw)}`;
 
-	const card = document.createElement('section');
-	card.className = 'card';
+	const card = $('section', 'card');
 
-	const top = document.createElement('div');
-	top.className = 'top';
-	const badge = document.createElement('span');
-	badge.className = 'badge';
-	badge.textContent = t('Link monouso · Zero server', 'One-time link · Zero server');
-	const timerEl = document.createElement('span');
-	timerEl.className = 'timer';
-	timerEl.textContent = fmtCountdown(expMs - Date.now());
+	const top = $('div', 'top');
+	const badge = $('span', 'badge', t('Link monouso · Zero server', 'One-time link · Zero server'));
+	const timerEl = $('span', 'timer', fmtCountdown(expMs - Date.now()));
 	top.append(badge, timerEl);
 
-	const h1 = document.createElement('h1');
-	h1.textContent = t('Collega questo dispositivo', 'Connect this device');
+	const h1 = $('h1', undefined, t('Collega questo dispositivo', 'Connect this device'));
 
-	const desc = document.createElement('p');
-	desc.className = 'muted';
-	desc.textContent = t(
-		'Apri il link in Obsidian e inserisci la tua chiave principale per sincronizzare automaticamente il vault. Questa pagina non riceve né trasmette alcuna chiave.',
-		'Open this link in Obsidian and enter your master key to restore sync automatically. This page never receives or transmits any key.',
+	const desc = $(
+		'p',
+		'muted',
+		t(
+			'Apri il link in Obsidian e inserisci la tua chiave principale per sincronizzare automaticamente il vault. Questa pagina non riceve né trasmette alcuna chiave.',
+			'Open this link in Obsidian and enter your master key to restore sync automatically. This page never receives or transmits any key.',
+		),
 	);
 
-	const actions = document.createElement('div');
-	actions.className = 'actions';
+	const actions = $('div', 'actions');
 
-	const openBtn = document.createElement('a');
-	openBtn.className = 'btn primary';
+	const openBtn = $('a', 'btn primary', t('Apri in Obsidian', 'Open in Obsidian'));
 	openBtn.href = obsidianUri;
-	openBtn.textContent = t('Apri in Obsidian', 'Open in Obsidian');
 
-	const copyBtn = document.createElement('button');
+	const manualWrap = $('div', 'manual-code');
+	manualWrap.hidden = true;
+	const manualInput = $('input', 'manual-input');
+	manualInput.type = 'text';
+	manualInput.readOnly = true;
+	manualInput.value = parsed.raw;
+	manualInput.onclick = () => manualInput.select();
+	manualWrap.appendChild(manualInput);
+
+	const copyBtn = $('button', 'btn secondary', t('Copia codice di emergenza', 'Copy emergency code'));
 	copyBtn.type = 'button';
-	copyBtn.className = 'btn secondary';
-	copyBtn.textContent = t('Copia codice di emergenza', 'Copy emergency code');
 	copyBtn.onclick = async () => {
 		try {
 			await navigator.clipboard.writeText(parsed.raw);
 			copyBtn.textContent = t('Codice copiato ✓', 'Code copied ✓');
 		} catch {
-			window.prompt(t('Copia il codice:', 'Copy code:'), parsed.raw);
+			manualWrap.hidden = false;
+			manualInput.focus();
+			manualInput.select();
 		}
 	};
 
 	actions.append(openBtn, copyBtn);
 
-	const note = document.createElement('p');
-	note.className = 'hint';
-	note.textContent = t(
-		'Se Obsidian non si apre automaticamente, tocca "Apri in Obsidian" oppure incolla il codice di emergenza dentro Ambraia → Collega dispositivo.',
-		'If Obsidian does not launch automatically, tap "Open in Obsidian" or paste the emergency code inside Ambraia → Link device.',
+	const note = $(
+		'p',
+		'hint',
+		t(
+			'Se Obsidian non si apre automaticamente, tocca "Apri in Obsidian" oppure incolla il codice di emergenza dentro Ambraia → Collega dispositivo.',
+			'If Obsidian does not launch automatically, tap "Open in Obsidian" or paste the emergency code inside Ambraia → Link device.',
+		),
 	);
 
-	card.append(top, h1, desc, actions, note);
+	card.append(top, h1, desc, actions, manualWrap, note);
 	app.textContent = '';
 	app.appendChild(card);
 
