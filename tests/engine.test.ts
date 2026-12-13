@@ -1,23 +1,15 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { SyncEngine, MassDeleteError } from '../src/sync/engine';
 import { emptyState, RemoteAPI, SyncState } from '../src/sync/types';
-import { SecureRemote, writeKeyfile } from '../src/sync/secureRemote';
-import { Alg, Cipher, createKeyfile, unlockKeyfile } from '../src/sync/crypto';
+import { PlainGuardRemote } from '../src/sync/secureRemote';
 import { DriveMode, FakeDrive, FakeLocal } from './app-fake';
 
-type Mode = { drive: DriveMode; alg?: Alg };
+type Mode = { drive: DriveMode };
 const MODES: [string, Mode][] = [
 	['feed', { drive: 'feed' }],
 	['probe', { drive: 'probe' }],
 	['snapshot', { drive: 'snapshot' }],
-	['feed+xchacha20', { drive: 'feed', alg: 'xchacha20' }],
-	['probe+aes-gcm', { drive: 'probe', alg: 'aes-gcm' }],
-	['snapshot+aes-ctr-hmac', { drive: 'snapshot', alg: 'aes-ctr-hmac' }],
 ];
-
-/** one data key per test file run is enough (Argon2 is slow on purpose) */
-let keyCache: Promise<{ kf: Awaited<ReturnType<typeof createKeyfile>>['keyfile']; dek: Uint8Array }> | null = null;
-const testKey = () => (keyCache ??= createKeyfile('correct horse battery staple 42', 'aes-gcm', true, 'pbkdf2').then(({ keyfile, dek }) => ({ kf: keyfile, dek })));
 
 class Device {
 	local = new FakeLocal();
@@ -32,27 +24,9 @@ class Device {
 	) {
 		this.state = emptyState(key);
 	}
-	/** the remote stack the manager would use (plain or encrypted) */
 	async api(): Promise<RemoteAPI> {
 		if (this.remote) return this.remote;
-		const inner = this.drive.api(this.key);
-		if (!this.mode.alg) return (this.remote = inner);
-		const { kf, dek } = await testKey();
-		let root = await inner.findRoot();
-		if (!root) {
-			root = await inner.createRoot();
-			await writeKeyfile(inner, root.id, { ...kf, alg: this.mode.alg });
-		}
-		const cipher = new Cipher(dek, this.mode.alg, true);
-		const d = this.drive;
-		const encName = cipher.encName.bind(cipher);
-		cipher.encName = async (n: string) => {
-			const e = await encName(n);
-			d.plainNames.set(e, n);
-			return e;
-		};
-		d.codec = cipher;
-		return (this.remote = new SecureRemote(inner, cipher));
+		return (this.remote = new PlainGuardRemote(this.drive.api(this.key)));
 	}
 	write(p: string, t: string) {
 		this.local.put(p, t);
@@ -226,7 +200,7 @@ describe('renames and moves', () => {
 		await B.sync();
 		expect(B.files()).toEqual({ 'Projects/a.md': 'a', 'Projects/Q/b.md': 'b' });
 		expect(B.local.folders.has('P')).toBe(false);
-		expect(drive.calls.filter((c) => c === 'upload').length).toBe(mode.alg ? 3 : 2); // + key file
+		expect(drive.calls.filter((c) => c === 'upload').length).toBe(2);
 	});
 
 	it('rename + edit in the same cycle', async () => {
@@ -430,7 +404,7 @@ describe('randomised multi-device convergence', () => {
 		seed = (seed * 1103515245 + 12345) & 0x7fffffff;
 		return seed / 0x7fffffff;
 	};
-	for (let seed = 1; seed <= Number(process.env.SEEDS ?? (mode.alg ? 15 : 40)); seed++) {
+	for (let seed = 1; seed <= Number(process.env.SEEDS ?? 40); seed++) {
 		it(`seed ${seed}`, async () => {
 			const r = rnd(seed);
 			const devs = [A, B, new Device(drive, 'Vault', mode)];

@@ -3,10 +3,11 @@ import type { SettingDefinitionItem } from 'obsidian';
 import { formatBytes } from './sync/health';
 import type AmbraiaPlugin from './main';
 import { LogModal, SyncManager } from './sync/manager';
-import { EncryptionModal, PairModal, SetupMode, SetupModal } from './sync/setupModal';
+import { CloudFolderPickerModal, NoteSyncPickerModal } from './sync/modals';
+import { EncryptionModal, KEYMODE_HELP, newKeyFields, PairModal, SetupMode, SetupModal } from './sync/setupModal';
+import { MIN_STRENGTH, strength, WrongKeyError } from './sync/crypto';
 import { DeviceEntry, deviceId, deviceName, NotAllowedError, setDeviceName } from './sync/devices';
 import { helpButton } from './sync/help';
-import { ALG_NAMES } from './sync/crypto';
 import { cleanPath } from './sync/http';
 import { isDesktopFs } from './sync/providers/localFolder';
 import { LANGS, setLanguage } from './i18n';
@@ -24,8 +25,8 @@ import { KEY_WARNING, riskConfirm } from './safety';
 
 type BoolKey = { [K in keyof AmbraiaPlugin['settings']]-?: AmbraiaPlugin['settings'][K] extends boolean ? K : never }[keyof AmbraiaPlugin['settings']];
 
-export const REPO_URL = 'https://github.com/d4ruerk1/Obsidian-Ambraia';
-export const DONATE_URL = 'https://ko-fi.com/d4ruerk1';
+export const REPO_URL = 'https://github.com/d4ruerk/Obsidian-Ambraia';
+export const DONATE_URL = 'https://ko-fi.com/d4ruerk';
 
 /** A Setting with a segmented control (a few options, all visible) instead of a dropdown. */
 export function segmented<T extends string>(parent: HTMLElement, name: string, desc: string, options: [T, string][], value: T, onChange: (v: T) => void | Promise<void>): Setting {
@@ -67,8 +68,8 @@ function groupHelp(g: HTMLElement, title: string, lines: string[]) {
 }
 
 /** The sections of the settings, shown as tabs in a floating bar at the top. */
-export type SectionId = 'general' | 'editor' | 'sync' | 'share' | 'ai' | 'calendar';
-export const SECTION_IDS: SectionId[] = ['general', 'editor', 'sync', 'share', 'ai', 'calendar'];
+export type SectionId = 'general' | 'editor' | 'sync' | 'ai' | 'calendar';
+export const SECTION_IDS: SectionId[] = ['general', 'editor', 'sync', 'ai'];
 
 export class AmbraiaSettingTab extends PluginSettingTab {
 	private statusLine: HTMLElement | null = null;
@@ -120,12 +121,10 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 
 	private sections(): { id: SectionId; icon: string; name: string; desc: string; draw: (el: HTMLElement) => void }[] {
 		return [
-			{ id: 'general', icon: 'sliders-horizontal', name: tx('Generale'), desc: tx('Lingua, tema, icone, copertine ed esplora file.'), draw: (el) => this.general(el) },
-			{ id: 'editor', icon: 'pencil', name: tx('Editor'), desc: tx('Menu “/” e “@”, formattazione, proprietà e immagini.'), draw: (el) => this.editor(el) },
+			{ id: 'general', icon: 'sliders-horizontal', name: tx('Generale'), desc: tx('Lingua, nuova interfaccia, calendario ed esplora file.'), draw: (el) => this.general(el) },
+			{ id: 'editor', icon: 'pencil', name: tx('Scrittura'), desc: tx('Pagine, menu “/” e “@”, formattazione, proprietà e immagini.'), draw: (el) => this.editor(el) },
 			{ id: 'sync', icon: 'refresh-cw', name: tx('Sincronizzazione'), desc: tx('Servizi cloud, cifratura end-to-end e dispositivi.'), draw: (el) => this.syncTab(el) },
-			{ id: 'share', icon: 'share-2', name: tx('Condivisione'), desc: tx('Link per far leggere una nota a chi non usa il tuo vault.'), draw: (el) => renderShareSettings(el, this.plugin, this.redraw) },
 			{ id: 'ai', icon: 'sparkles', name: tx('AI'), desc: tx('Assistente AI facoltativo, modelli e privacy.'), draw: (el) => renderAiSettings(el, this.plugin, this.redraw) },
-			{ id: 'calendar', icon: 'calendar-days', name: tx('Calendario'), desc: tx('Note del giorno, diario e attività con scadenza.'), draw: (el) => renderCalendarSettings(el, this.plugin, this.redraw) },
 		];
 	}
 
@@ -187,11 +186,12 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		const tabs = this.tabsEl;
 		const tab = tabs?.querySelector<HTMLElement>('.ambraia-set-tab.is-active');
 		if (!g || !tab || !tabs) return;
+		g.dataset.section = tab.dataset.section ?? this.section;
 		// not laid out yet (settings still opening): hidden until a real size is known
 		g.toggleClass('is-hidden', !tab.offsetWidth);
 		if (!tab.offsetWidth) return;
 		g.toggleClass('is-instant', instant || !g.style.width || g.style.width === '0px');
-		g.setCssStyles({ width: `${tab.offsetWidth}px`, transform: `translateX(${tab.offsetLeft}px)` });
+		g.setCssStyles({ width: `${tab.offsetWidth}px`, transform: `translate3d(${tab.offsetLeft}px, 0, 0)` });
 		// the bar may scroll sideways (narrow windows, phones): bring the active tab fully in view
 		const left = tab.offsetLeft - 24;
 		const right = tab.offsetLeft + tab.offsetWidth + 24 - tabs.clientWidth;
@@ -211,9 +211,8 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 	}
 
 	/**
-	 * Press and slide across the bar: the indicator follows the finger / pointer and settles on the
-	 * tab where it is released. Near the ends of the bar it scrolls by itself, so the tabs hidden
-	 * on that side come into view while dragging. The mouse wheel also scrolls the bar sideways.
+	 * Smooth Liquid Glass pointer drag across tabs: uses a single rAF physics loop with subpixel
+	 * interpolation and zero competing CSS transitions so the lens never stutters or trembles.
 	 */
 	private dragTabs(tabs: HTMLElement) {
 		let start = -1;
@@ -221,6 +220,11 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		let pid = -1;
 		let lastX = 0;
 		let raf = 0;
+		let curX = 0;
+		let curW = 0;
+		let targetX = 0;
+		let targetW = 0;
+
 		const tabAt = (x: number) => {
 			let best: HTMLElement | null = null;
 			let dist = Infinity;
@@ -234,32 +238,65 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 			});
 			return best as HTMLElement | null;
 		};
-		const follow = () => {
-			const g = this.glider;
-			if (!g) return;
+
+		const computeTarget = () => {
 			const box = tabs.getBoundingClientRect();
-			const w = g.offsetWidth;
-			const x = Math.max(4, Math.min(tabs.scrollWidth - w - 4, lastX - box.left + tabs.scrollLeft - w / 2));
-			g.setCssStyles({ transform: `translateX(${x}px)` });
+			const px = lastX - box.left + tabs.scrollLeft;
+			const tabList = Array.from(tabs.querySelectorAll<HTMLElement>('.ambraia-set-tab'));
+			if (!tabList.length) return;
+
 			const over = tabAt(lastX);
-			tabs.querySelectorAll<HTMLElement>('.ambraia-set-tab').forEach((b) => b.toggleClass('is-hover', b === over));
+			tabList.forEach((b) => b.toggleClass('is-hover', b === over));
+			if (this.glider && over?.dataset.section) this.glider.dataset.section = over.dataset.section;
+
+			let w = over?.offsetWidth ?? targetW;
+			let x = over ? over.offsetLeft : Math.max(4, Math.min(tabs.scrollWidth - w - 4, px - w / 2));
+
+			for (let i = 0; i < tabList.length - 1; i++) {
+				const cur = tabList[i];
+				const next = tabList[i + 1];
+				const curCenter = cur.offsetLeft + cur.offsetWidth / 2;
+				const nextCenter = next.offsetLeft + next.offsetWidth / 2;
+				if (px >= curCenter && px <= nextCenter) {
+					const progress = Math.max(0, Math.min(1, (px - curCenter) / (nextCenter - curCenter)));
+					w = cur.offsetWidth + (next.offsetWidth - cur.offsetWidth) * progress;
+					x = cur.offsetLeft + (next.offsetLeft - cur.offsetLeft) * progress;
+					break;
+				} else if (i === 0 && px < curCenter) {
+					w = cur.offsetWidth;
+					x = cur.offsetLeft;
+					break;
+				} else if (i === tabList.length - 2 && px > nextCenter) {
+					w = next.offsetWidth;
+					x = next.offsetLeft;
+					break;
+				}
+			}
+			targetX = x;
+			targetW = w;
 		};
-		// auto-scroll while the pointer rests near one end of the bar
-		const edgeScroll = () => {
+
+		const frame = () => {
 			raf = 0;
-			if (start < 0 || !moved) return;
+			const g = this.glider;
+			if (start < 0 || !moved || !g) return;
 			const box = tabs.getBoundingClientRect();
 			const zone = Math.min(56, box.width / 4);
 			let v = 0;
-			if (lastX < box.left + zone) v = -Math.ceil(((box.left + zone - lastX) / zone) * 14);
-			else if (lastX > box.right - zone) v = Math.ceil(((lastX - (box.right - zone)) / zone) * 14);
-			if (v) {
-				const before = tabs.scrollLeft;
-				tabs.scrollLeft += v;
-				if (tabs.scrollLeft !== before) follow();
+			if (lastX < box.left + zone) v = -Math.ceil(((box.left + zone - lastX) / zone) * 10);
+			else if (lastX > box.right - zone) v = Math.ceil(((lastX - (box.right - zone)) / zone) * 10);
+			if (v) tabs.scrollLeft += v;
+
+			computeTarget();
+			curX += (targetX - curX) * 0.34;
+			curW += (targetW - curW) * 0.34;
+			g.setCssStyles({ width: `${curW.toFixed(2)}px`, transform: `translate3d(${curX.toFixed(2)}px, 0, 0)` });
+
+			if (v || Math.abs(targetX - curX) > 0.25 || Math.abs(targetW - curW) > 0.25) {
+				raf = window.requestAnimationFrame(frame);
 			}
-			raf = window.requestAnimationFrame(edgeScroll);
 		};
+
 		tabs.addEventListener('scroll', () => this.updateEdges(), { passive: true });
 		tabs.addEventListener(
 			'wheel',
@@ -271,11 +308,17 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 			{ passive: false },
 		);
 		tabs.addEventListener('pointerdown', (e: PointerEvent) => {
+			if (e.pointerType === 'touch') return;
 			if (e.button !== 0 || !(e.target as HTMLElement).closest('.ambraia-set-tab')) return;
 			start = e.clientX;
 			lastX = e.clientX;
 			moved = false;
 			pid = e.pointerId;
+			const active = tabs.querySelector<HTMLElement>('.ambraia-set-tab.is-active');
+			curX = active?.offsetLeft ?? 0;
+			curW = active?.offsetWidth ?? (this.glider?.offsetWidth || 80);
+			targetX = curX;
+			targetW = curW;
 		});
 		tabs.addEventListener('pointermove', (e: PointerEvent) => {
 			const g = this.glider;
@@ -286,10 +329,10 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 				moved = true;
 				tabs.setPointerCapture?.(pid);
 				tabs.addClass('is-dragging');
-				g.removeClass('is-instant');
+				g.addClass('is-instant');
 			}
-			follow();
-			if (!raf) raf = window.requestAnimationFrame(edgeScroll);
+			computeTarget();
+			if (!raf) raf = window.requestAnimationFrame(frame);
 		});
 		const end = (e: PointerEvent) => {
 			if (start < 0 || e.pointerId !== pid) return;
@@ -298,6 +341,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 			raf = 0;
 			if (!moved) return;
 			tabs.removeClass('is-dragging');
+			this.glider?.removeClass('is-instant');
 			tabs.querySelectorAll('.is-hover').forEach((b) => b.removeClass('is-hover'));
 			const id = tabAt(e.clientX)?.dataset.section as SectionId | undefined;
 			// the click that follows a slide must not open the tab where the slide started
@@ -322,6 +366,10 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		if (!this.bodyEl) return this.display();
 		this.renderSection();
 		if (changed) this.containerEl.scrollTop = 0;
+		const activeTab = this.tabsEl?.querySelector<HTMLElement>(`#ambraia-tab-${id}`);
+		if (activeTab && typeof activeTab.scrollIntoView === 'function') {
+			activeTab.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+		}
 	}
 
 	get currentSection(): SectionId {
@@ -349,12 +397,12 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		window.requestAnimationFrame(() => this.placeGlider());
 	}
 
-	/** Credits: name and version on the left; GitHub, donation, legal notes and privacy on one row. */
+	/** Credits: name and version on the left; donation, GitHub, legal notes and privacy on one row. */
 	private footer(parent: HTMLElement) {
 		const f = parent.createDiv('ambraia-set-footer');
 		const who = f.createDiv('ambraia-set-footer-who');
 		who.createDiv({ cls: 'ambraia-set-footer-name', text: `Ambraia ${this.plugin.manifest.version}` });
-		who.createDiv({ cls: 'ambraia-set-footer-by', text: tx('di {0} · licenza MIT', this.plugin.manifest.author || 'd4ruerk1') });
+		who.createDiv({ cls: 'ambraia-set-footer-by', text: tx('di {0}', this.plugin.manifest.author || 'd4ruerk') });
 		const links = f.createDiv('ambraia-set-footer-links');
 		const link = (icon: string, text: string, href: string, cls = '') => {
 			const a = links.createEl('a', { cls: `ambraia-set-footer-link ${cls}`.trim(), href, attr: { target: '_blank', rel: 'noopener noreferrer' } });
@@ -362,9 +410,9 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 			a.createSpan({ text });
 			return a;
 		};
-		link('github', 'GitHub', REPO_URL);
 		// optional: Ambraia stays free and complete, nothing is unlocked by donating
 		link('heart', tx('Donazione'), DONATE_URL, 'ambraia-donate').setAttr('aria-description', tx('Facoltativo: Ambraia resta gratuito e completo.'));
+		link('github', 'GitHub', REPO_URL);
 		link('scale', tx('Note legali'), REPO_URL + '/blob/main/LEGAL.md');
 		link('shield-check', tx('Privacy'), REPO_URL + '/blob/main/PRIVACY.md');
 	}
@@ -386,51 +434,27 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 					this.display();
 				});
 			});
-		this.toggle(look, tx('Tema Ambraia'), tx('Tipografia, colori, spaziature, tabelle e callout curati, in chiaro e in scuro.'), 'notionTheme');
-		segmented(
-			look,
-			tx('Carattere'),
-			'',
-			[
-				['standard', tx('Standard')],
-				['serif', tx('Serif')],
-				['mono', tx('Mono')],
-			],
-			this.s.font,
-			async (v) => {
-				this.s.font = v;
-				await this.save();
-			},
-		);
-		segmented(
-			look,
-			tx('Larghezza della pagina'),
-			'',
-			[
-				['normal', tx('Normale')],
-				['wide', tx('Larga')],
-				['full', tx('Piena')],
-			],
-			this.s.contentWidth,
-			async (v) => {
-				this.s.contentWidth = v;
-				await this.save();
-			},
-		);
 
-		this.toggle(look, tx('Nuova Interfaccia'), tx('Rinnova l’aspetto di Obsidian: barre laterali morbide, schede e menu arrotondati, selezioni discrete e più spazio alla pagina. Disattivala per tornare all’aspetto originale.'), 'minimalUI');
+		const ui = group(el, tx('Nuova Interfaccia'));
+		new Setting(ui)
+			.setName(tx('Nuova Interfaccia e Tema Ambraia'))
+			.setDesc(tx('Rinnova l’aspetto di Obsidian con il Tema Ambraia: barre laterali morbide, schede e menu arrotondati, tipografia, colori, tabelle e callout curati in chiaro e in scuro.'))
+			.addToggle((t) =>
+				t.setValue(this.s.minimalUI || this.s.ambraiaTheme).onChange(async (v) => {
+					this.s.minimalUI = v;
+					this.s.ambraiaTheme = v;
+					await this.save();
+					this.redraw();
+				}),
+			);
 
-		const pages = group(el, tx('Pagine'));
-		this.toggle(pages, tx('Icona e copertina'), tx('Ogni pagina può avere un’icona e una copertina. L’icona è la stessa nell’esplora file, nei link e nel calendario.'), 'showHeader');
-		this.toggle(pages, tx('Un’icona per ogni nota'), tx('Le note senza icona ne ricevono una scelta in base al nome. Puoi sempre cambiarla.'), 'autoIcons');
-		this.toggle(pages, tx('Note delle cartelle'), tx('Una cartella diventa una pagina: “Progetti/Progetti.md” si apre cliccando la cartella.'), 'folderNotes');
-		this.toggle(pages, tx('Nascondi le proprietà nelle note'), tx('Le proprietà restano nel file e si modificano dal pannello “Proprietà del file”. Le impostazioni di Obsidian non vengono cambiate.'), 'hideProperties');
-		this.toggle(pages, tx('Aggiorna i link in automatico'), tx('Quando rinomini o sposti una nota, i link che la richiamano vengono aggiornati subito, senza chiedere conferma.'), 'autoUpdateLinks', () => this.plugin.applyLinkUpdates());
-		this.toggle(pages, tx('Menu della nota essenziale'), tx('Il menu ⋯ in alto a destra mostra solo le azioni più usate (apri, rinomina, sposta, segnalibro, cerca, esporta in PDF, cronologia, elimina).'), 'compactNoteMenu');
+		renderCalendarSettings(el, this.plugin, this.redraw);
 
 		this.explorerGroup(el);
 
 		this.ribbonGroup(el);
+
+		renderShareSettings(el, this.plugin, this.redraw);
 
 		new Setting(el)
 			.setName(tx('Ripristina le impostazioni predefinite'))
@@ -562,40 +586,25 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		}).open();
 	}
 
-	// ------------------------------------------------------------------ Editor
+	// ------------------------------------------------------------------ Scrittura
 
 	private editor(el: HTMLElement) {
-		const g = group(el);
+		const pages = group(el, tx('Pagine'));
+		this.toggle(pages, tx('Icona e copertina'), tx('Ogni pagina può avere un’icona e una copertina. L’icona è la stessa nell’esplora file, nei link e nel calendario.'), 'showHeader');
+		this.toggle(pages, tx('Un’icona per ogni nota'), tx('Le note senza icona ne ricevono una scelta in base al nome. Puoi sempre cambiarla.'), 'autoIcons');
+		this.toggle(pages, tx('Note delle cartelle'), tx('Una cartella diventa una pagina: “Progetti/Progetti.md” si apre cliccando la cartella.'), 'folderNotes');
+		this.toggle(pages, tx('Nascondi le proprietà nelle note'), tx('Le proprietà restano nel file e si modificano dal pannello “Proprietà del file”. Le impostazioni di Obsidian non vengono cambiate.'), 'hideProperties');
+		this.toggle(pages, tx('Aggiorna i link in automatico'), tx('Quando rinomini o sposti una nota, i link che la richiamano vengono aggiornati subito, senza chiedere conferma.'), 'autoUpdateLinks', () => this.plugin.applyLinkUpdates());
+		this.toggle(pages, tx('Menu della nota essenziale'), tx('Il menu ⋯ in alto a destra mostra solo le azioni più usate (apri, rinomina, sposta, segnalibro, cerca, esporta in PDF, cronologia, elimina).'), 'compactNoteMenu');
+
+		const g = group(el, tx('Scrittura'));
 		this.toggle(g, tx('Menu “/”'), tx('Digita / per inserire titoli, liste, callout, tabelle, database, immagini…'), 'slashMenu');
 		this.toggle(g, tx('Menzioni “@”'), tx('Digita @ per collegare una pagina o una data, o per crearne una nuova.'), 'mentions');
 		this.toggle(g, tx('Barra di formattazione'), tx('Compare quando selezioni del testo o un’immagine.'), 'selectionToolbar');
 		this.toggle(g, tx('Icone nei link'), tx('I link alle pagine mostrano la loro icona. Clic sull’icona per toglierla da un singolo link.'), 'linkIcons');
 		const sc = this.toggle(g, tx('Scorciatoie da tastiera'), tx('Ctrl/Cmd + U sottolinea, Ctrl/Cmd + Shift + K collega una pagina, Ctrl/Cmd + Shift + numero cambia il tipo di blocco.'), 'shortcuts');
 		sc.addExtraButton((b) => b.setIcon('keyboard').setTooltip(tx('Mostra le scorciatoie')).onClick(() => new ShortcutsModal(this.plugin).open()));
-
-		const n = group(el, tx('Note'));
-		new Setting(n)
-			.setName(tx('Proprietà'))
-			.setDesc(tx('Mai mostrate dentro le note, né compatte né estese: restano nel file e si modificano dal pannello laterale “Proprietà del file”.'))
-			.addButton((b) =>
-				b.setButtonText(tx('Apri il pannello')).onClick(() => {
-					const cmds = (this.app as unknown as { commands?: { executeCommandById(id: string): boolean } }).commands;
-					if (!cmds?.executeCommandById('properties:open-local')) new Notice(tx('Attiva il plugin core “Proprietà” di Obsidian per usare il pannello.'));
-				}),
-			);
-		this.toggle(n, tx('Ottimizza le immagini'), tx('Le immagini grandi aggiunte con Ambraia vengono ridotte e salvate in WebP: occupano molto meno spazio.'), 'optimizeImages');
-
-		const adv = advanced(el);
-		new Setting(adv)
-			.setName(tx('Carattere del menu dei blocchi'))
-			.addText((t) => {
-				t.setValue(this.s.slashTrigger).onChange(async (v) => {
-					this.s.slashTrigger = v.trim().slice(0, 2) || '/';
-					await this.save();
-				});
-				t.inputEl.size = 3;
-			});
-		this.toggle(adv, tx('Barra delle immagini'), tx('Clic su un’immagine: dimensione, allineamento, didascalia, sostituisci, elimina.'), 'imageToolbar');
+		this.toggle(g, tx('Ottimizza le immagini'), tx('Le immagini grandi aggiunte con Ambraia vengono ridotte e salvate in WebP: occupano molto meno spazio.'), 'optimizeImages');
 	}
 
 	// ------------------------------------------------------------------ Sync
@@ -621,17 +630,20 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		helpButton(st.nameEl, tx('Come funziona la sincronizzazione'), [
 			tx('Le note vanno direttamente dal dispositivo al tuo cloud: nessun server di Ambraia in mezzo.'),
 			tx('Le modifiche partono dopo circa un secondo e arrivano dagli altri dispositivi entro pochi secondi.'),
-			tx('Con la cifratura end-to-end il servizio cloud vede solo file illeggibili.'),
-			tx('Gli altri dispositivi si collegano con un codice di 8 caratteri e la tua approvazione.'),
+			tx('Con la protezione completa il servizio cloud vede solo file e cartelle con nomi casuali e contenuti cifrati.'),
+			tx('Gli altri dispositivi si collegano con un link monouso valido 5 minuti e la tua chiave principale.'),
 			tx('Il pallino indica lo stato: verde sincronizzato, arancione in pausa o bloccato, rosso da sistemare.'),
 			tx('La chiave principale non viene mai inviata e non si può recuperare: conservala in un gestore di password.'),
 		]);
 		if (sync.connected) st.addButton((b) => b.setButtonText(tx('Sincronizza ora')).onClick(() => void sync.syncNow()));
+		st.addButton((b) => b.setButtonText(tx('Registro attività')).onClick(() => new LogModal(this.app, sync).open()));
+		this.toggle(top, tx('Icona nella barra di stato'), tx('Mostra lo stato della sincronizzazione nella barra inferiore.'), 'syncStatusBar', () => sync.settingsChanged());
+		this.toggle(top, tx('Notifiche di sistema'), tx('Avvisi in basso a destra su desktop e in alto a sinistra su mobile per stato, errori o spazio esaurito.'), 'notifySystem', () => sync.settingsChanged());
 		this.updateStatus();
 		if (!sync.managers.length) {
 			const start = new Setting(top)
 				.setName(tx('Collega un servizio cloud'))
-				.setDesc(tx('Con cifratura end-to-end. Se hai già Ambraia su un altro dispositivo basta un codice.'))
+				.setDesc(tx('Con protezione completa e nomi casuali sul cloud. Se hai già Ambraia su un altro dispositivo basta un link monouso.'))
 				.addButton((b) => b.setButtonText(tx('Configura')).setCta().onClick(() => openSetup()));
 			const strip = start.descEl.createDiv('ambraia-brand-strip');
 			for (const p of PROVIDERS) brandBadge(strip, p.id, p.name, p.color);
@@ -640,45 +652,43 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		if (sync.managers.length) {
 			const list = group(el, tx('Servizi cloud'));
 			list.addClass('ambraia-target-list');
-			for (const m of sync.managers) this.renderTarget(list, m, (mode) => openSetup(m, mode));
+			// Add-service CTA stays right at the top above configured services
 			const add = new Setting(list)
 				.setName(tx('Aggiungi un servizio'))
-				.addButton((b) => b.setButtonText(tx('Aggiungi')).onClick(() => openSetup()));
+				.setDesc(tx('Collega un altro cloud da sincronizzare in parallelo con lo stesso vault.'))
+				.addButton((b) => b.setButtonText(tx('Aggiungi')).setCta().onClick(() => openSetup()));
 			add.settingEl.addClass('ambraia-target-add');
+			for (const m of sync.managers) this.renderTarget(list, m, (mode) => openSetup(m, mode));
 		}
 
-		const keys = ['syncConfigSettings', 'syncConfigAppearance', 'syncConfigPlugins'] as const;
 		const g = group(el, tx('Cosa sincronizzare'));
-		const what = new Setting(g).setName(tx('Anche impostazioni, temi e plugin')).setDesc(tx('Note, allegati e cartelle sono sempre sincronizzati. Layout delle finestre, cache e credenziali restano su ogni dispositivo.'));
-		what.addToggle((t) =>
-			t.setValue(keys.every((k) => this.s[k])).onChange(async (v) => {
-				for (const k of keys) this.s[k] = v;
+		const exclCount = this.s.syncExcludedNotes.length;
+		const notesRow = new Setting(g)
+			.setName(tx('Note del vault'))
+			.setDesc(
+				!this.s.syncNotes
+					? tx('Note disattivate: vengono sincronizzate solo le impostazioni selezionate.')
+					: exclCount > 0
+						? tx('{0} note escluse manualmente dalla sincronizzazione.', exclCount)
+						: tx('Tutte le note e gli allegati del vault sono attivi di default.'),
+			);
+		notesRow.addButton((b) =>
+			b.setButtonText(tx('Configura')).onClick(() => {
+				new NoteSyncPickerModal(this.app, this.plugin, () => this.redraw()).open();
+			}),
+		);
+		notesRow.addToggle((t) =>
+			t.setValue(this.s.syncNotes).onChange(async (v) => {
+				this.s.syncNotes = v;
 				await this.save();
 				sync.settingsChanged();
 				this.redraw();
 			}),
 		);
-		const sub = (name: string, key: (typeof keys)[number]) =>
-			this.toggle(g, name, '', key, () => sync.settingsChanged()).settingEl.addClass('ambraia-sub-setting');
-		sub(tx('Impostazioni di Obsidian'), 'syncConfigSettings');
-		sub(tx('Temi e snippet CSS'), 'syncConfigAppearance');
-		sub(tx('Plugin della community'), 'syncConfigPlugins');
-
-		const adv = advanced(el);
-		this.toggle(adv, tx('Icona nella barra di stato'), tx('Lo stato della sincronizzazione in basso a destra.'), 'syncStatusBar', () => sync.settingsChanged());
-		this.toggle(adv, tx('Notifiche di sistema per i problemi'), tx('Se un servizio smette di funzionare o finisce lo spazio mentre Obsidian è in background.'), 'notifySystem', () => sync.settingsChanged());
-		new Setting(adv)
-			.setName(tx('File e cartelle da escludere'))
-			.setDesc(tx('Uno per riga. Supporta * e ** (es. Archivio/**, *.mp4).'))
-			.addTextArea((t) => {
-				t.setValue(this.s.ignorePatterns).onChange(async (v) => {
-					this.s.ignorePatterns = v;
-					await this.save();
-					sync.settingsChanged();
-				});
-				t.inputEl.rows = 3;
-			});
-		new Setting(adv).setName(tx('Registro attività')).addButton((b) => b.setButtonText(tx('Apri')).onClick(() => new LogModal(this.app, sync).open()));
+		this.toggle(g, tx('Impostazioni di Obsidian e Ambraia'), tx('Preferenze di Obsidian, scorciatoie e configurazione interna di Ambraia (senza layout finestre o segreti).'), 'syncConfigSettings', () => sync.settingsChanged());
+		this.toggle(g, tx('Modelli (Template)'), tx('Cartella dei modelli configurata in Obsidian e relative preferenze.'), 'syncTemplates', () => sync.settingsChanged());
+		this.toggle(g, tx('Temi e snippet CSS'), tx('Tema attivo, aspetto dell’interfaccia e snippet CSS personali.'), 'syncConfigAppearance', () => sync.settingsChanged());
+		this.toggle(g, tx('Plugin della community'), tx('Plugin installati e rispettive configurazioni locali.'), 'syncConfigPlugins', () => sync.settingsChanged());
 	}
 
 	private updateStatus() {
@@ -715,42 +725,44 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		const head = new Setting(card).setName(m.label);
 		head.settingEl.addClass('ambraia-target-head');
 		head.settingEl.prepend(brandBadge(createDiv(), m.provider, meta?.name ?? m.label, meta?.color ?? '', 'ambraia-target-mark'));
-		if (m.connected) {
-			const chips = head.descEl.createDiv('ambraia-target-chips');
-			const chip = (icon: string, text: string, cls = '') => {
-				const c = chips.createSpan({ cls: `ambraia-chip ${cls}`.trim() });
-				setIcon(c.createSpan('ambraia-chip-icon'), icon);
-				c.createSpan({ text });
-			};
-			chip('folder', m.folder);
-			chip(t.encrypt ? 'lock' : 'lock-open', t.encrypt ? tx('Cifrato') : tx('Non cifrato'), t.encrypt ? 'mod-ok' : 'mod-warn');
-		} else head.setDesc(tx('Da collegare su questo dispositivo'));
+		const lockIcon = head.nameEl.createSpan({
+			cls: `ambraia-target-lock ${t.protected ? 'is-locked' : 'is-unlocked'}`,
+			attr: { 'aria-label': t.protected ? tx('Cifratura attiva') : tx('Senza cifratura') },
+		});
+		setIcon(lockIcon, t.protected ? 'lock' : 'lock-open');
+		if (!m.connected) head.setDesc(m.isFolderProvider ? tx('Configura la cartella locale per avviare la sincronizzazione') : tx('Da collegare su questo dispositivo'));
 		const dot = head.nameEl.createSpan({ cls: 'ambraia-settings-dot ambraia-target-dot' });
 		head.nameEl.prepend(dot);
 		this.targetDots.set(m, dot);
 		dot.dataset.status = m.status;
 		dot.setAttr('aria-label', m.statusText().tip);
 		const removeService = async () => {
-			if (t.encrypt) {
+			if (t.protected) {
 				const r = await riskConfirm(this.app, {
-					title: tx('Rimuovere {0}?', m.label),
+					title: tx('Scollegare {0}?', m.label),
 					intro: tx('La sincronizzazione con questo servizio si ferma su questo dispositivo e le sue credenziali vengono rimosse. I file non vengono cancellati né qui né nel cloud.'),
-					risks: [KEY_WARNING(), tx('Per ricollegare questa cartella cifrata, qui o su un altro dispositivo, servirà la chiave principale.')],
+					risks: [KEY_WARNING(), tx('Per ricollegare questa cartella protetta, qui o su un altro dispositivo, servirà la chiave principale.')],
 					checks: [tx('Ho salvato la chiave principale e capisco i rischi.')],
-					cta: tx('Rimuovi'),
+					cta: tx('Scollega servizio'),
 				});
 				if (!r.ok) return;
-			} else if (!(await confirm(this.app, tx('Rimuovere {0}?', m.label), tx('La sincronizzazione con questo servizio si ferma su questo dispositivo e le sue credenziali vengono rimosse. I file non vengono cancellati né qui né nel cloud.'), tx('Rimuovi'), true))) return;
+			} else if (!(await confirm(this.app, tx('Scollegare {0}?', m.label), tx('La sincronizzazione con questo servizio si ferma su questo dispositivo e le sue credenziali vengono rimosse. I file non vengono cancellati né qui né nel cloud.'), tx('Scollega servizio'), true))) return;
 			await sync.remove(m);
 			this.redraw();
 		};
 		if (!m.connected) {
 			if (m.isFolderProvider && !isDesktopFs()) head.setDesc(tx('Solo su computer'));
-			else head.addButton((b) => b.setButtonText(tx('Collega')).setCta().onClick(() => openSetup('pair')));
+			else {
+				head.addButton((b) =>
+					b
+						.setButtonText(m.isFolderProvider ? tx('Scegli cartella') : tx('Collega'))
+						.setCta()
+						.onClick(() => openSetup(m.isFolderProvider ? 'reauth' : 'pair')),
+				);
+			}
 			head.addExtraButton((b) => b.setIcon('trash-2').setTooltip(tx('Rimuovi servizio')).onClick(() => void removeService()));
 			return;
 		}
-		head.addExtraButton((b) => b.setIcon('refresh-cw').setTooltip(tx('Sincronizza ora')).onClick(() => m.syncNow(true)));
 		head.addToggle((tg) =>
 			tg.setTooltip(tx('Sincronizzazione attiva')).setValue(t.enabled).onChange(async (v) => {
 				t.enabled = v;
@@ -767,59 +779,159 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 			const b = row.createEl('button', { cls: 'mod-cta', text: action });
 			b.onclick = run;
 		};
-		if (m.status === 'auth') alert('key-round', m.statusDetail || tx('L’accesso a {0} è scaduto o è stato revocato.', m.providerName), tx('Accedi di nuovo'), () => openSetup('reauth'));
-		else if (m.status === 'locked') alert('lock', tx('Dati cifrati: inserisci la chiave principale per sbloccarli su questo dispositivo.'), tx('Sblocca'), () => m.openUnlock());
+		if (m.upgradeProgress) {
+			const prog = card.createDiv({ cls: 'ambraia-target-progress' });
+			setIcon(prog.createSpan({ cls: 'ambraia-target-progress-icon ambraia-spin' }), 'loader-2');
+			prog.createSpan({ text: m.upgradeProgress });
+		}
+		if (m.status === 'auth') {
+			alert(
+				'key-round',
+				m.statusDetail || tx('L’accesso a {0} è scaduto o è stato revocato.', m.providerName),
+				m.provider === 'onedrive' ? tx('Conferma accesso OneDrive') : tx('Accedi di nuovo'),
+				() => openSetup('reauth'),
+			);
+		} else if (m.status === 'locked') {
+			alert('lock', tx('Dati protetti: inserisci la chiave principale per sbloccarli su questo dispositivo.'), tx('Sblocca'), () => m.openUnlock());
+		} else if (m.problem?.kind === 'root' || (m.status === 'error' && m.statusDetail && (m.statusDetail.includes('eliminata') || m.statusDetail.includes('spostata')))) {
+			alert('folder-sync', tx('La cartella nel cloud è stata rimossa o spostata: puoi ricrearla ora.'), tx('Ricrea e sincronizza'), async () => {
+				if (t.protected) {
+					t.protectedLocked = false;
+					await m.recoverMissingRoot();
+					new EncryptionModal(this.app, this.plugin, m, 'enable', () => this.redraw()).open();
+				} else {
+					await m.recoverMissingRoot();
+					this.redraw();
+				}
+			});
+		}
 		const health = card.createDiv({ cls: 'ambraia-target-health' });
 		const paint = () => {
 			health.empty();
 			if (m.problem) health.createDiv({ cls: 'ambraia-target-problem', text: m.problem.msg });
 			else if (m.status === 'error' && m.statusDetail) health.createDiv({ cls: 'ambraia-target-problem', text: m.statusDetail });
 			const sp = m.space;
-			if (sp) {
+			if (sp && sp.total > 0) {
 				const free = Math.max(0, sp.total - sp.used);
+				const pct = Math.min(100, Math.max(0, Math.round((sp.used / sp.total) * 100)));
 				const low = free < sp.total * 0.05;
-				health.createDiv({ cls: low ? 'ambraia-target-space mod-low' : 'ambraia-target-space', text: tx('Spazio nel cloud: {0} liberi su {1}', formatBytes(free), formatBytes(sp.total)) });
+				const row = health.createDiv({ cls: 'ambraia-target-space-row' });
+				row.createSpan({ cls: low ? 'ambraia-target-space mod-low' : 'ambraia-target-space', text: tx('Spazio nel cloud: {0} liberi su {1}', formatBytes(free), formatBytes(sp.total)) });
+				const meter = row.createDiv({ cls: 'ambraia-space-meter' });
+				const fill = meter.createDiv({ cls: low ? 'ambraia-space-meter-fill mod-low' : 'ambraia-space-meter-fill' });
+				fill.setCssStyles({ width: `${pct}%` });
 			}
 		};
 		paint();
 		if (m.started) void m.getSpace().then(() => health.isConnected !== false && paint());
 
-		// ----- devices
-		this.renderDevices(card, m);
+		// ----- cloud folder selector (opens browseable CloudFolderPickerModal)
+		new Setting(card)
+			.setName(tx('Cartella nel cloud'))
+			.setDesc(tx('Percorso attuale: {0}. Uguale su tutti i dispositivi.', m.folder))
+			.addButton((b) =>
+				b.setButtonText(tx('Scegli cartella…')).onClick(() => {
+					new CloudFolderPickerModal(this.app, m, m.folder, async (picked) => {
+						const f = cleanPath(picked);
+						if (!f || f === m.folder) return;
+						if (!(await confirm(this.app, tx('Usare la cartella "{0}"?', f), tx('Ambraia confronta i file locali con quelli della nuova cartella. Nessun file viene cancellato.')))) return;
+						try {
+							await m.changeFolder(f);
+						} catch (e) {
+							new Notice(tx('Errore: {0}', (e as Error).message), 8000);
+						}
+						this.redraw();
+					}).open();
+				}),
+			);
 
-		// ----- encryption
-		const enc = new Setting(card).setName(tx('Cifratura end-to-end'));
+		// ----- binary protection with inline background activation panel (no modal needed)
+		const enc = new Setting(card).setName(tx('Protezione del servizio'));
 		enc.settingEl.addClass('ambraia-target-row');
-		const modal = (mode: 'enable' | 'change' | 'recreate' | 'join') => new EncryptionModal(this.app, this.plugin, m, mode, () => this.redraw()).open();
-		if (!t.encrypt) {
-			enc.setDesc(tx('Disattivata: il servizio cloud può leggere i file.'));
-			enc.addButton((b) => b.setButtonText(tx('Attiva')).onClick(() => modal('enable')));
+		const modal = (mode: 'enable' | 'change' | 'join') => new EncryptionModal(this.app, this.plugin, m, mode, () => this.redraw()).open();
+		let inlineBox: HTMLElement | null = null;
+		if (!t.protected) {
+			enc.setDesc(tx('Senza cifratura: i file sul cloud sono leggibili in chiaro.'));
+			const toggleBtnEl: { btn?: HTMLButtonElement } = {};
+			enc.addButton((b) => {
+				toggleBtnEl.btn = b.buttonEl;
+				b.setButtonText(m.upgradeProgress ? tx('Attivazione in corso…') : tx('Attiva Protezione Completa')).setCta();
+				b.setDisabled(!!m.upgradeProgress);
+				b.onClick(() => {
+					if (!inlineBox) return;
+					const open = inlineBox.hasClass('ambraia-hidden');
+					inlineBox.toggleClass('ambraia-hidden', !open);
+					toggleBtnEl.btn?.setText(open ? tx('Chiudi pannello') : tx('Attiva Protezione Completa'));
+				});
+			});
+			inlineBox = card.createDiv({ cls: 'ambraia-inline-encrypt ambraia-hidden' });
+			inlineBox.createEl('p', {
+				cls: 'setting-item-description',
+				text: tx('Scegli una chiave principale robusta: verrà attivata in background così puoi continuare a usare Obsidian. Una volta attivata è permanente.'),
+			});
+			const peers = sync.sharedPeers(m);
+			let pw = '';
+			let shared = t.sharedKey && peers.length > 0;
+			const keys = newKeyFields(inlineBox, (a) => (pw = a));
+			if (peers.length) {
+				const stShared = new Setting(inlineBox)
+					.setName(tx('Stessa chiave principale degli altri servizi'))
+					.addToggle((x) =>
+						x.setValue(shared).onChange((v) => {
+							shared = v;
+							keys.setShared(v);
+						}),
+					);
+				helpButton(stShared.nameEl, tx('Chiave condivisa o dedicata'), KEYMODE_HELP());
+			}
+			keys.setShared(shared);
+			const statusInline = inlineBox.createDiv({ cls: 'ambraia-setup-status' });
+			const actRow = inlineBox.createDiv({ cls: 'ambraia-inline-actions' });
+			actRow.createEl('button', { text: tx('Annulla'), attr: { type: 'button' } }).onclick = () => {
+				inlineBox?.addClass('ambraia-hidden');
+				toggleBtnEl.btn?.setText(tx('Attiva Protezione Completa'));
+			};
+			const startBtn = actRow.createEl('button', { text: tx('Avvia attivazione in background'), cls: 'mod-cta', attr: { type: 'button' } });
+			startBtn.onclick = async () => {
+				if (shared && peers.length) {
+					if (!pw) {
+						statusInline.setText(tx('Inserisci la chiave principale condivisa.'));
+						return;
+					}
+					statusInline.setText(tx('Verifico la chiave condivisa…'));
+					try {
+						const ok = await sync.verifyShared(pw, m);
+						if (!ok) {
+							statusInline.setText(tx('La chiave non coincide con quella condivisa dagli altri servizi.'));
+							return;
+						}
+					} catch (e) {
+						statusInline.setText(e instanceof WrongKeyError ? tx('La chiave non coincide con quella condivisa dagli altri servizi.') : tx('Errore: {0}', (e as Error).message));
+						return;
+					}
+				} else if (strength(pw) < MIN_STRENGTH) {
+					statusInline.setText(tx('Chiave troppo debole: usa almeno 12 caratteri misti o premi il dado per generarne una.'));
+					return;
+				}
+				t.remember = true;
+				t.sharedKey = shared || !peers.length;
+				await this.save();
+				void m.startProtectedUpgradeInBackground(pw).catch(() => undefined);
+				pw = '';
+				this.redraw();
+			};
 		} else {
 			const shut = m.status === 'locked';
-			enc.setDesc(shut ? tx('Attiva · bloccata su questo dispositivo') : tx('Attiva · {0}', ALG_NAMES[t.alg]));
+			enc.setDesc(shut ? tx('Bloccata su questo dispositivo: sblocca con la chiave principale.') : tx('Cifratura XChaCha20-Poly1305 e nomi casuali sul cloud (permanente).'));
 			if (!shut) enc.addButton((b) => b.setButtonText(tx('Cambia chiave principale')).onClick(() => modal('change')));
 		}
 
-		// ----- everything else, folded
-		const more = advanced(card, tx('Avanzate'));
-		if (t.encrypt) {
-			const kw = more.createDiv('ambraia-key-reminder is-inline');
-			setIcon(kw.createSpan('ambraia-key-ack-icon'), 'key-round');
-			kw.createSpan({ text: KEY_WARNING() });
-			new Setting(more)
-				.setName(tx('Ricorda la chiave su questo dispositivo'))
-				.setDesc(tx('Conservata nel portachiavi protetto del sistema. Se disattivi, verrà chiesta a ogni avvio.'))
-				.addToggle((x) =>
-					x.setValue(t.remember).onChange(async (v) => {
-						t.remember = v;
-						await this.save();
-						if (!v) m.forgetKey();
-					}),
-				);
-			const others = sync.managers.filter((x) => x !== m && x.t.encrypt);
+		// ----- key settings for protected service (never any disable/downgrade button)
+		if (t.protected) {
+			const others = sync.managers.filter((x) => x !== m && x.t.protected);
 			if (others.length) {
 				const peers = sync.sharedPeers(m);
-				new Setting(more)
+				new Setting(card)
 					.setName(tx('Chiave principale'))
 					.setDesc(t.sharedKey ? tx('Condivisa con {0}', peers.map((p) => p.label).join(', ') || '—') : tx('Dedicata a questo servizio'))
 					.addDropdown((d) =>
@@ -844,72 +956,21 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 							}),
 					);
 			}
-			const encAdv = new Setting(more).setName(tx('Cifratura')).setDesc(tx('“Ricrea” serve solo se hai perso la chiave principale.'));
-			encAdv.addButton((b) =>
-				b.setButtonText(tx('Disattiva')).onClick(async () => {
-					if (!(await confirm(this.app, tx('Disattivare la cifratura?'), tx('I file vengono ricaricati in chiaro e la copia cifrata va nel cestino del cloud. Gli altri dispositivi andranno messi in pari dalle loro impostazioni.'), tx('Disattiva'), true))) return;
-					try {
-						await m.reformat(null);
-					} catch (e) {
-						new Notice(tx('Errore: {0}', (e as Error).message));
-					}
-					this.redraw();
-				}),
-			);
-			encAdv.addButton((b) => destructive(b.setButtonText(tx('Ricrea'))).onClick(() => modal('recreate')));
-			if (m.status === 'error')
-				encAdv.addButton((b) =>
-					b.setButtonText(tx('Disattiva solo qui')).onClick(async () => {
-						await m.turnOffEncryptionHere();
-						this.redraw();
-					}),
-				);
 		}
-		let folder = m.folder;
-		const folderRow = new Setting(more)
-			.setName(tx('Cartella nel cloud'))
-			.setDesc(tx('Uguale su tutti i dispositivi. Se la cambi, il vault viene sincronizzato con la nuova cartella e la vecchia resta com’è.'))
-			.addText((x) => x.setValue(folder).onChange((v) => (folder = v)))
-			.addExtraButton((b) =>
-				b
-					.setIcon('check')
-					.setTooltip(tx('Applica'))
-					.onClick(async () => {
-						const f = cleanPath(folder);
-						if (!f || f === m.folder) return;
-						if (!(await confirm(this.app, tx('Usare la cartella "{0}"?', f), tx('Ambraia confronta i file locali con quelli della nuova cartella. Nessun file viene cancellato.')))) return;
-						t.folder = f;
-						t.encrypt = false;
-						await this.save();
-						await m.resetState();
-						m.settingsChanged();
-						this.redraw();
-					}),
-			);
+
+		// ----- devices
+		this.renderDevices(card, m);
+
 		if (m.isFolderProvider)
-			new Setting(more)
+			new Setting(card)
 				.setName(tx('Cartella dell’app {0}', m.providerName))
 				.setDesc(m.localBase || tx('Non impostata su questo dispositivo'))
 				.addButton((b) => b.setButtonText(tx('Cambia')).onClick(() => openSetup('reauth')));
-		else
-			new Setting(more)
-				.setName(tx('Account'))
-				.setDesc(tx('Accedi di nuovo se l’accesso è stato revocato o se vuoi usare un’altra app (Client ID). Cartella, cifratura e impostazioni restano invariate.'))
-				.addButton((b) => b.setButtonText(tx('Accedi di nuovo')).onClick(() => openSetup('reauth')));
-		new Setting(more)
-			.setName(tx('Strumenti'))
-			.addButton((b) => b.setButtonText(tx('Registro attività')).onClick(() => new LogModal(this.app, m).open()))
-			.addButton((b) =>
-				b.setButtonText(tx('Riallinea da zero')).onClick(async () => {
-					if (!(await confirm(this.app, tx('Riallineare la sincronizzazione?'), tx('Ambraia dimentica lo stato salvato e confronta di nuovo tutti i file con il cloud. Nessun file viene cancellato; eventuali differenze diventano copie "(conflitto)".')))) return;
-					await m.resetState();
-					m.settingsChanged();
-				}),
-			);
-		new Setting(more)
-			.setName(tx('Rimuovi servizio'))
-			.setDesc(tx('Smette di sincronizzare con {0} su questo dispositivo. Nessun file viene cancellato.', m.providerName))
-			.addButton((b) => destructive(b.setButtonText(tx('Rimuovi'))).onClick(() => void removeService()));
+
+		new Setting(card)
+			.setName(tx('Scollega servizio'))
+			.setDesc(tx('Smette di sincronizzare con {0} su questo dispositivo. Nessun file viene cancellato né decifrato nel cloud.', m.providerName))
+			.addButton((b) => destructive(b.setButtonText(tx('Scollega servizio'))).onClick(() => void removeService()));
 	}
 
 	/** Devices linked to the same cloud folder: invitations, remote disconnect / erase. All devices are equal. */
@@ -945,7 +1006,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 			list.empty();
 			inviteBtn?.show();
 			if (!reg) {
-				list.createDiv({ cls: 'ambraia-device-empty', text: m.t.encrypt ? tx('Sblocca la cifratura per vedere i dispositivi.') : tx('Elenco non disponibile: controlla la connessione.') });
+				list.createDiv({ cls: 'ambraia-device-empty', text: m.t.protected ? tx('Sblocca la protezione per vedere i dispositivi.') : tx('Elenco non disponibile: controlla la connessione.') });
 				return;
 			}
 			if (reg.outsider) {
@@ -1005,16 +1066,18 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 									void m.beat(true).then(load);
 								}),
 						);
-						menu.addItem((i) =>
-							i
-								.setTitle(tx('Scollega questo dispositivo'))
-								.setIcon('unlink')
-								.onClick(async () => {
-									if (!(await confirm(this.app, tx('Scollegare questo dispositivo?'), tx('Smette di sincronizzare con {0} su questo dispositivo. Nessun file viene cancellato.', m.providerName), tx('Scollega'), true))) return;
-									await this.plugin.sync.remove(m);
-									this.display();
-								}),
-						);
+						if (entries && entries.length > 1) {
+							menu.addItem((i) =>
+								i
+									.setTitle(tx('Scollega questo dispositivo'))
+									.setIcon('unlink')
+									.onClick(async () => {
+										if (!(await confirm(this.app, tx('Scollegare questo dispositivo?'), tx('Smette di sincronizzare con {0} su questo dispositivo. Nessun file viene cancellato.', m.providerName), tx('Scollega'), true))) return;
+										await this.plugin.sync.remove(m);
+										this.display();
+									}),
+							);
+						}
 						menu.showAtMouseEvent(ev);
 						return;
 					}
@@ -1110,20 +1173,11 @@ export function renderAiSettings(el: HTMLElement, plugin: AmbraiaPlugin, redraw:
 				}),
 		);
 
-	// same status card as the Sync tab
-	const main = group(el);
-	main.addClass('ambraia-set-status-card');
-	const head = new Setting(main);
-	head.settingEl.addClass('ambraia-set-status-row');
-	const st = head.nameEl.createDiv('ambraia-settings-status');
 	const cur = ai.model();
-	st.dataset.status = ai.ready ? 'idle' : 'off';
-	st.createSpan({ cls: 'ambraia-settings-dot' });
-	st.createSpan({ text: !s.aiEnabled ? tx('AI disattivata') : cur ? tx('Modello predefinito: {0}', modelLabel(cur)) : tx('Nessun modello configurato') });
-
-	new Setting(main)
+	const main = group(el);
+	const toggleRow = new Setting(main)
 		.setName(tx('Attiva l’AI'))
-		.setDesc(tx('Chat, domande sul vault, agente e azioni sul testo selezionato. Funziona anche con modelli locali (LM Studio, Ollama).'))
+		.setDesc(tx('Chat, domande sul vault, agente e azioni sul testo selezionato. Funziona anche con modelli locali (LM Studio, Ollama, Unsloth).'))
 		.addToggle((t) =>
 			t.setValue(s.aiEnabled).onChange(async (v) => {
 				s.aiEnabled = v;
@@ -1131,75 +1185,87 @@ export function renderAiSettings(el: HTMLElement, plugin: AmbraiaPlugin, redraw:
 				redraw();
 			}),
 		);
+	helpButton(toggleRow.nameEl, tx('Come funziona l’AI'), [
+		tx('Ambraia non ha server: le richieste partono dal tuo dispositivo verso il modello scelto e, solo se lo attivi, verso i siti indicati.'),
+		tx('Puoi usare modelli locali offline (LM Studio, Ollama, Unsloth) oppure API cloud con la tua chiave personale salvata nel portachiavi del dispositivo.'),
+	]);
+	if (s.aiEnabled && ai.ready) {
+		toggleRow.addButton((b) =>
+			b.setButtonText(tx('Apri chat')).onClick(() => {
+				void (plugin as unknown as { activateAiChat?: () => Promise<unknown> }).activateAiChat?.();
+			}),
+		);
+	}
 	if (!s.aiEnabled) return;
 
-	new Setting(main)
+	const openAiSetup = async () => {
+		const { AiSetupModal } = await import('./ai/setupModal');
+		const m = new AiSetupModal(plugin);
+		const close = m.onClose.bind(m);
+		m.onClose = () => {
+			close();
+			redraw();
+		};
+		m.open();
+	};
+
+	const box = group(el, tx('Modelli'), tx('I modelli locali elaborano tutto sul dispositivo; con quelli cloud il testo inviato passa dal fornitore scelto.'));
+	box.addClass('ambraia-ai-settings-models');
+	const addRow = new Setting(box)
 		.setName(s.aiModels.length ? tx('Aggiungi un modello') : tx('Configura l’AI'))
-		.setDesc(tx('Procedura guidata: LM Studio e Ollama (locali) oppure OpenAI, Claude, Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI o qualsiasi server compatibile OpenAI.'))
+		.setDesc(tx('Procedura guidata: LM Studio, Ollama e Unsloth (locali) oppure OpenAI, Claude, Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI o qualsiasi server compatibile OpenAI.'))
 		.addButton((b) =>
 			b
 				.setButtonText(s.aiModels.length ? tx('Aggiungi') : tx('Configura'))
 				.setCta()
+				.onClick(() => void openAiSetup()),
+		);
+	addRow.settingEl.addClass('ambraia-target-add');
+
+	for (const m of s.aiModels) {
+		const isDef = (cur?.id ?? '') === m.id;
+		const local = preset(m.provider).local;
+		const row = new Setting(box).setName(modelLabel(m));
+		row.settingEl.addClass('ambraia-ai-model-row');
+		brandBadge(row.nameEl, m.provider, preset(m.provider).name, 'var(--interactive-accent)', 'is-inline');
+		row.nameEl.prepend(row.nameEl.lastElementChild!);
+		row.setDesc([local ? tx('Locale') : tx('Cloud'), ai.baseUrlFor(m.provider, m.baseUrl), m.noTools ? tx('senza strumenti (agente → ricerca nel vault)') : ''].filter(Boolean).join(' · '));
+		if (isDef) row.nameEl.createSpan({ cls: 'ambraia-badge', text: tx('Predefinito') });
+		else
+			row.addButton((b) =>
+				b.setButtonText(tx('Rendi predefinito')).onClick(async () => {
+					s.aiChatModel = m.id;
+					await save();
+					redraw();
+				}),
+			);
+		row.addExtraButton((b) =>
+			b
+				.setIcon('activity')
+				.setTooltip(tx('Prova la connessione'))
 				.onClick(async () => {
-					const { AiSetupModal } = await import('./ai/setupModal');
-					const m = new AiSetupModal(plugin);
-					const close = m.onClose.bind(m);
-					m.onClose = () => {
-						close();
-						redraw();
-					};
-					m.open();
+					const n = new Notice(tx('Provo {0}…', m.model), 0);
+					try {
+						const r = await ai.test(m);
+						new Notice(tx('{0} risponde: “{1}”', m.model, r.slice(0, 80)));
+					} catch (e) {
+						new Notice(tx('Connessione non riuscita: {0}', e instanceof Error ? e.message : String(e)), 10000);
+					} finally {
+						n.hide();
+					}
 				}),
 		);
-
-	if (s.aiModels.length) {
-		const box = group(el, tx('Modelli'), tx('I modelli locali elaborano tutto sul dispositivo; con quelli cloud il testo inviato passa dal fornitore scelto.'));
-		box.addClass('ambraia-ai-settings-models');
-		for (const m of s.aiModels) {
-			const isDef = (cur?.id ?? '') === m.id;
-			const local = preset(m.provider).local;
-			const row = new Setting(box).setName(modelLabel(m));
-			row.settingEl.addClass('ambraia-ai-model-row');
-			brandBadge(row.nameEl, m.provider, preset(m.provider).name, 'var(--interactive-accent)', 'is-inline');
-			row.nameEl.prepend(row.nameEl.lastElementChild!);
-			row.setDesc([local ? tx('Locale') : tx('Cloud'), ai.baseUrlFor(m.provider, m.baseUrl), m.noTools ? tx('senza strumenti (agente → ricerca nel vault)') : ''].filter(Boolean).join(' · '));
-			if (isDef) row.nameEl.createSpan({ cls: 'ambraia-badge', text: tx('Predefinito') });
-			else
-				row.addButton((b) =>
-					b.setButtonText(tx('Rendi predefinito')).onClick(async () => {
-						s.aiChatModel = m.id;
-						await save();
-						redraw();
-					}),
-				);
-			row.addExtraButton((b) =>
-				b
-					.setIcon('activity')
-					.setTooltip(tx('Prova la connessione'))
-					.onClick(async () => {
-						const n = new Notice(tx('Provo {0}…', m.model), 0);
-						try {
-							const r = await ai.test(m);
-							new Notice(tx('{0} risponde: “{1}”', m.model, r.slice(0, 80)));
-						} catch (e) {
-							new Notice(tx('Connessione non riuscita: {0}', e instanceof Error ? e.message : String(e)), 10000);
-						} finally {
-							n.hide();
-						}
-					}),
-			);
-			row.addExtraButton((b) =>
-				b
-					.setIcon('trash-2')
-					.setTooltip(tx('Rimuovi'))
-					.onClick(async () => {
-						if (!(await confirm(plugin.app, tx('Rimuovere il modello?'), modelLabel(m), tx('Rimuovi'), true))) return;
-						await ai.removeModel(m.id);
-						plugin.refreshAiViews();
-						redraw();
-					}),
-			);
-		}
+		row.addExtraButton((b) =>
+			b
+				.setIcon('trash-2')
+				.setTooltip(tx('Rimuovi'))
+				.onClick(async () => {
+					if (!(await confirm(plugin.app, tx('Rimuovere il modello?'), modelLabel(m), tx('Rimuovi'), true))) return;
+					await ai.removeModel(m.id);
+					plugin.refreshAiViews();
+					redraw();
+				}),
+		);
 	}
 
 	const use = group(el, tx('Comportamento'));
@@ -1316,8 +1382,10 @@ export function renderAiSettings(el: HTMLElement, plugin: AmbraiaPlugin, redraw:
 			await save();
 		},
 	);
-	keyField(priv, tx('Chiave Google Gemini'), tx('Serve per la Ricerca Google e i video YouTube (è la stessa chiave del fornitore Gemini). Gemini richiede almeno 18 anni; per utenti UE, Svizzera e Regno Unito sono consentiti solo Paid Services. Per tali utenti i dati non vengono usati per migliorare i servizi Google secondo i termini Gemini API applicabili.'), 'gemini', 'https://aistudio.google.com/apikey');
-	if (s.aiYoutube === 'auto') keyField(priv, tx('Chiave YouTube Data API (facoltativa)'), tx('Gratuita da Google Cloud Console (YouTube Data API v3): titolo, durata e descrizione dei video quando non c’è una chiave Gemini.'), 'youtube', 'https://console.cloud.google.com/apis/library/youtube.googleapis.com');
+	const webKeys = priv.createEl('details', { cls: 'ambraia-settings-details' });
+	webKeys.createEl('summary', { text: tx('Chiavi per ricerca web e YouTube') });
+	keyField(webKeys, tx('Chiave Google Gemini'), tx('Serve per la Ricerca Google e i video YouTube (è la stessa chiave del fornitore Gemini). Gemini richiede almeno 18 anni; per utenti UE, Svizzera e Regno Unito sono consentiti solo Paid Services. Per tali utenti i dati non vengono usati per migliorare i servizi Google secondo i termini Gemini API applicabili.'), 'gemini', 'https://aistudio.google.com/apikey');
+	if (s.aiYoutube === 'auto') keyField(webKeys, tx('Chiave YouTube Data API (facoltativa)'), tx('Gratuita da Google Cloud Console (YouTube Data API v3): titolo, durata e descrizione dei video quando non c’è una chiave Gemini.'), 'youtube', 'https://console.cloud.google.com/apis/library/youtube.googleapis.com');
 
 	// semantic search
 	const sem = group(el, tx('Ricerca semantica'));
@@ -1438,7 +1506,7 @@ export function renderShareSettings(el: HTMLElement, plugin: AmbraiaPlugin, redr
 	]);
 	const n = plugin.shares?.store.all().length ?? 0;
 	new Setting(links)
-		.setName(tx('Gestisci i link'))
+		.setName(tx('Link condivisi'))
 		.setDesc(n ? tx('{0} link creati da questo vault.', n) : tx('Nessun link creato. Usa “Condividi con un link” dal menu di una nota.'))
 		.addButton((b) =>
 			b.setButtonText(tx('Apri elenco')).onClick(async () => {
@@ -1447,42 +1515,11 @@ export function renderShareSettings(el: HTMLElement, plugin: AmbraiaPlugin, redr
 			}),
 		)
 		.addButton((b) =>
-			b.setButtonText(tx('Apri un link')).onClick(async () => {
-				const { OpenShareModal } = await import('./share/ui');
-				new OpenShareModal(plugin.app, plugin.shares).open();
+			b.setButtonText(tx('Gestisci Link')).onClick(async () => {
+				const { ShareAdvancedModal } = await import('./share/ui');
+				new ShareAdvancedModal(plugin, redraw).open();
 			}),
 		);
-	const adv = advanced(el);
-	const url = (name: string, desc: string, key: 'shareViewerUrl' | 'shareRelayUrl') => {
-		const st = new Setting(adv).setName(name).setDesc(desc);
-		st.addText((t) => {
-			t.setPlaceholder(DEFAULT_SETTINGS[key]).setValue(s[key]);
-			t.inputEl.addEventListener('change', async () => {
-				const v = t.getValue().trim() || DEFAULT_SETTINGS[key];
-				if (!/^https:\/\/[^\s/]+/i.test(v)) {
-					new Notice(tx('Serve un indirizzo https://'));
-					t.setValue(s[key]);
-					return;
-				}
-				s[key] = key === 'shareRelayUrl' ? v.replace(/\/+$/, '') : v;
-				await plugin.saveSettings();
-				plugin.shares?.applyServe(true);
-			});
-		});
-		st.addExtraButton((b) =>
-			b
-				.setIcon('rotate-ccw')
-				.setTooltip(tx('Ripristina'))
-				.onClick(async () => {
-					s[key] = DEFAULT_SETTINGS[key];
-					await plugin.saveSettings();
-					plugin.shares?.applyServe(true);
-					redraw();
-				}),
-		);
-	};
-	url(tx('Pagina di lettura'), tx('Pagina web statica che apre i link (non riceve mai le chiavi). Vale per i link creati da ora in poi.'), 'shareViewerUrl');
-	url(tx('Servizio di inoltro'), tx('Server compatibile ntfy che inoltra, cifrate, richieste e risposte dei link. Il servizio pubblico vede gli indirizzi IP e quando i link vengono usati, mai il contenuto. Vale per i link creati da ora in poi.'), 'shareRelayUrl');
 }
 
 export function renderCalendarSettings(el: HTMLElement, plugin: AmbraiaPlugin, redraw: () => void) {
@@ -1516,23 +1553,6 @@ export function renderCalendarSettings(el: HTMLElement, plugin: AmbraiaPlugin, r
 					if (again) redraw();
 				}),
 			);
-	const core = (plugin.app as unknown as { internalPlugins?: { getPluginById?(id: string): { enabled?: boolean } | null } }).internalPlugins?.getPluginById?.('daily-notes');
-
-	const days = group(el, tx('Note del giorno'));
-	toggle(
-		days,
-		tx('Usa le impostazioni di Obsidian'),
-		core?.enabled ? tx('Cartella, formato e modello vengono dal plugin “Note del giorno”.') : tx('Il plugin “Note del giorno” di Obsidian è spento: valgono le impostazioni qui sotto.'),
-		'calendarUseCoreDaily',
-		true,
-	);
-	if (!s.calendarUseCoreDaily || !core?.enabled) {
-		text(days, tx('Cartella'), tx('Vuota = radice del vault.'), 'dailyFolder', tx('Diario'));
-		text(days, tx('Formato del nome'), tx('Formato moment.js, es. YYYY-MM-DD o YYYY/MM/YYYY-MM-DD.'), 'dailyFormat', 'YYYY-MM-DD');
-		text(days, tx('Modello'), tx('Variabili: {{date}}, {{time}}, {{title}}, {{yesterday}}, {{tomorrow}}, {{date:FORMATO}}.'), 'dailyTemplate', 'Modelli/Giorno');
-	}
-	toggle(days, tx('Un clic crea la nota del giorno'), tx('Altrimenti un clic su un giorno vuoto mostra solo l’agenda (doppio clic per crearla).'), 'calendarClickCreates');
-
 	const view = group(el, tx('Calendario'));
 	segmented(
 		view,
@@ -1549,7 +1569,6 @@ export function renderCalendarSettings(el: HTMLElement, plugin: AmbraiaPlugin, r
 			await save();
 		},
 	);
-	toggle(view, tx('Attività con scadenza'), tx('Le caselle “- [ ]” con 📅 2026-10-02, ⏳ o due:: compaiono nel giorno indicato.'), 'calendarShowTasks');
 	toggle(view, tx('Note della settimana'), tx('Mostra i numeri delle settimane: un clic apre o crea la nota settimanale.'), 'weeklyNotes', true);
 	if (s.weeklyNotes) {
 		text(view, tx('Cartella'), '', 'weeklyFolder', tx('Settimane'));

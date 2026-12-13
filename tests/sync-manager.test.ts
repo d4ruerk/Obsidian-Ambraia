@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, it } from 'vitest';
 import { FakeApp, FakeDrive, FakeLocal, installDomShim } from './app-fake';
-import { WrongKeyError, KEYFILE } from '../src/sync/crypto';
+import { WrongKeyError, KEYFILE_V2 } from '../src/sync/crypto';
 
 installDomShim();
-const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.0.0', dir: '.obsidian/plugins/ambraia' };
+const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.1.0', dir: '.obsidian/plugins/ambraia' };
 let AmbraiaPlugin: any;
 beforeAll(async () => {
 	AmbraiaPlugin = (await import('../src/main')).default;
@@ -16,7 +16,6 @@ async function device(drive: FakeDrive, app = new FakeApp(), data: unknown = nul
 	const plugin = new AmbraiaPlugin(app, manifest);
 	plugin.data = data;
 	await plugin.onload();
-	plugin.settings.syncKdf = 'pbkdf2';
 	const hub = plugin.sync;
 	hub.remoteFactory = (_c: unknown, folder: string) => drive.api(folder);
 	const local = new FakeLocal();
@@ -51,7 +50,7 @@ async function cycle(...ds: Dev[]) {
 const files = (d: Dev) => Object.fromEntries([...d.local.files.keys()].map((p) => [p, d.local.get(p)]));
 
 describe('sync manager: encryption lifecycle across devices', () => {
-	it('plain → encrypted → key change → restart → plain, without losing data', async () => {
+	it('plain → protected v2 → key change → restart → irreversible ratchet, without losing data', async () => {
 		const drive = new FakeDrive('probe');
 		const A = await device(drive);
 		const B = await device(drive);
@@ -63,17 +62,18 @@ describe('sync manager: encryption lifecycle across devices', () => {
 		expect(files(B)).toEqual(files(A));
 		expect(A.mgr.status).toBe('idle');
 
-		// A turns encryption on: plain copy goes to the trash, everything is re-uploaded encrypted
+		// A turns protection on: plain copies are purged, everything is uploaded into encrypted VFS
 		B.local.put('DaB.md', 'scritto su B');
 		await cycle(B);
-		await A.mgr.setupEncryption({ password: KEY, alg: 'xchacha20', names: true, kdf: 'pbkdf2' });
+		await A.mgr.setupProtected(KEY);
 		await A.mgr.idle();
-		expect(A.mgr.t.encrypt).toBe(true);
+		expect(A.mgr.t.protected).toBe(true);
+		expect(A.mgr.t.protectedLocked).toBe(true);
 		const live = [...drive.files.values()].filter((f) => !f.root && !drive.isTrashed(f.id));
-		expect(live.some((f) => f.name === KEYFILE)).toBe(true);
+		expect(live.some((f) => f.name === KEYFILE_V2)).toBe(true);
 		for (const f of live) {
 			expect(f.name).not.toMatch(/Uno|Due|Note|DaB/);
-			if (f.data && f.name !== KEYFILE) expect(new TextDecoder().decode(f.data)).not.toMatch(/primo|secondo|scritto/);
+			if (f.data && f.name !== KEYFILE_V2) expect(new TextDecoder().decode(f.data)).not.toMatch(/primo|secondo|scritto/);
 		}
 		expect(files(A)).toEqual({ 'Note/Uno.md': 'primo', 'Due.md': 'secondo', 'DaB.md': 'scritto su B' });
 
@@ -101,7 +101,10 @@ describe('sync manager: encryption lifecycle across devices', () => {
 		expect(B.mgr.status).toBe('idle');
 		expect(A.local.get('Tre.md')).toBe('dopo il cambio');
 
-		// restart of B: the data key is remembered in the secret storage
+		// restart of B: the data key is remembered ONLY in secret storage (never localStorage)
+		expect(B.app.local.has('ambraia-sync')).toBe(false);
+		expect(B.app.local.has('ambraia-sync-key')).toBe(false);
+		expect(B.app.local.has('ambraia-circle')).toBe(false);
 		await B.plugin.onunload();
 		const B2 = await device(drive, B.app, B.plugin.data);
 		B2.local = B.local;
@@ -110,21 +113,42 @@ describe('sync manager: encryption lifecycle across devices', () => {
 		await cycle(B2);
 		expect(B2.mgr.status).toBe('idle');
 
-		// A turns encryption off: B pauses (key file gone) until told to follow
-		await A.mgr.reformat(null);
-		await A.mgr.idle();
-		expect(drive.find(KEYFILE)).toBeUndefined();
+		// Irreversible protection ratchet: disabling encryption is permanently prohibited
+		expect((A.mgr as any).turnOffEncryptionHere).toBeUndefined();
+		expect((B2.mgr as any).turnOffEncryptionHere).toBeUndefined();
+		await expect(A.mgr.reformat(null)).rejects.toThrow(/Irreversible protection/);
+		await expect(B2.mgr.reformat(null)).rejects.toThrow(/Irreversible protection/);
+
+		// Deleting .ambraia-vault.json on the cloud halts protected sync with error instead of downgrading
+		const kf = live.find((f) => f.name === KEYFILE_V2)!;
+		drive.files.get(kf.id)!.trashed = true;
+		drive.touch(kf.id);
 		await cycle(B2);
 		expect(B2.mgr.status).toBe('error');
+		expect(B2.mgr.t.protected).toBe(true);
+		expect(B2.mgr.t.protectedLocked).toBe(true);
 		expect(B2.local.get('Tre.md')).toBe('dopo il cambio');
-		await B2.mgr.turnOffEncryptionHere();
-		await B2.mgr.idle();
-		await cycle(B2, A, B2);
-		expect(files(B2)).toEqual(files(A));
-		expect(await drive.snapshot()).toEqual(files(A));
 		await A.plugin.onunload();
 		await B2.plugin.onunload();
 	}, 60_000);
+
+	it('wipes legacy localStorage secret keys on init and never mirrors new secrets to localStorage', async () => {
+		const app = new FakeApp();
+		app.local.set('ambraia-sync', 'stale-oauth');
+		app.local.set('ambraia-sync-key', 'stale-dek');
+		app.local.set('ambraia-circle', 'stale-circle');
+		const drive = new FakeDrive('feed');
+		const d = await device(drive, app);
+		d.local.put('a.md', 'x');
+		await connect(d);
+		await d.mgr.setupProtected(KEY);
+		await d.mgr.idle();
+		expect(app.local.has('ambraia-sync')).toBe(false);
+		expect(app.local.has('ambraia-sync-key')).toBe(false);
+		expect(app.local.has('ambraia-circle')).toBe(false);
+		expect(app.secrets.get('ambraia-sync')).toContain('refresh-secret');
+		await d.plugin.onunload();
+	}, 30_000);
 
 	it('forgets the key on restart when "remember" is off', async () => {
 		const drive = new FakeDrive('feed');
@@ -132,7 +156,7 @@ describe('sync manager: encryption lifecycle across devices', () => {
 		A.local.put('a.md', 'x');
 		await connect(A);
 		A.mgr.t.remember = false;
-		await A.mgr.setupEncryption({ password: KEY, alg: 'aes-gcm', names: false, kdf: 'pbkdf2' });
+		await A.mgr.setupProtected(KEY);
 		await A.mgr.idle();
 		expect([...A.app.secrets.values()].join()).not.toMatch(/"k":/);
 		await A.plugin.onunload();
@@ -245,10 +269,10 @@ describe('sync manager: several cloud services at once', () => {
 		const m3 = await connect(A, 'F/3');
 		await A.hub.syncNow();
 		await A.hub.idle();
-		await m1.setupEncryption({ password: KEY, alg: 'aes-gcm', names: true, kdf: 'pbkdf2' });
-		await m2.setupEncryption({ password: KEY, alg: 'xchacha20', names: true, kdf: 'pbkdf2' });
+		await m1.setupProtected(KEY);
+		await m2.setupProtected(KEY);
 		m3.t.sharedKey = false;
-		await m3.setupEncryption({ password: 'una chiave dedicata solo per tre!', alg: 'aes-gcm', names: true, kdf: 'pbkdf2' });
+		await m3.setupProtected('una chiave dedicata solo per tre!');
 		await A.hub.idle();
 		expect(await A.hub.verifyShared(KEY, m3)).toBe(true);
 		await expect(A.hub.verifyShared('una chiave dedicata solo per tre!', m3)).rejects.toBeInstanceOf(WrongKeyError);
@@ -275,4 +299,84 @@ describe('sync manager: several cloud services at once', () => {
 		await A.plugin.onunload();
 		await B.plugin.onunload();
 	}, 60_000);
+});
+
+describe('sync manager: folder change, default folder & background upgrade', () => {
+	it('defaultFolder returns "Ambraia"', async () => {
+		const { defaultFolder } = await import('../src/sync/manager');
+		expect(defaultFolder('My Vault')).toBe('Ambraia');
+		expect(defaultFolder()).toBe('Ambraia');
+	});
+
+	it('changeFolder on a protected vault moves cleanly without keyfile-missing-tamper error', async () => {
+		const drive = new FakeDrive('probe');
+		const A = await device(drive);
+		A.local.put('Nota.md', 'contenuto iniziale');
+		const m = await connect(A, 'Ambraia', 'gdrive');
+		await m.setupProtected(KEY);
+		await m.idle();
+		expect(m.t.protected).toBe(true);
+		expect(m.t.protectedLocked).toBe(true);
+
+		await m.changeFolder('EXTRA/Obsidian');
+		await m.idle();
+		expect(m.t.folder).toBe('EXTRA/Obsidian');
+		expect(m.status).toBe('idle');
+		expect(m.statusDetail).toBe('');
+		expect(m.t.protected).toBe(true);
+		expect(m.t.protectedLocked).toBe(true);
+
+		// Encrypted vault files + .ambraia-vault.json exist in EXTRA/Obsidian
+		const targetRoot = [...drive.files.values()].find((f) => f.root === 'EXTRA/Obsidian' && !f.trashed);
+		expect(targetRoot).toBeTruthy();
+		const targetFiles = [...drive.files.values()].filter((f) => !f.root && !drive.isTrashed(f.id) && drive.rootOf(f.id) === targetRoot!.id);
+		expect(targetFiles.some((f) => f.name === KEYFILE_V2)).toBe(true);
+		expect(targetFiles.length).toBeGreaterThan(1);
+		await A.plugin.onunload();
+	});
+
+	it('startProtectedUpgradeInBackground returns immediately, tracks progress and completes', async () => {
+		const drive = new FakeDrive('probe');
+		const A = await device(drive);
+		for (let i = 0; i < 10; i++) A.local.put(`Doc-${i}.md`, `corpo ${i}`);
+		const m = await connect(A, 'Ambraia', 'dropbox');
+		const states: string[] = [];
+		const committed: string[] = [];
+		const t0 = performance.now();
+		const bg = m.startProtectedUpgradeInBackground(KEY, {
+			onProgress: (msg) => states.push(msg),
+			onCommitted: () => committed.push('ok'),
+		});
+		// Non-blocking: starts immediately without awaiting upload completion
+		expect(performance.now() - t0).toBeLessThan(100);
+		expect(m.upgradeProgress).toBeTruthy();
+		await bg;
+		await m.idle();
+		expect(committed).toEqual(['ok']);
+		expect(states.length).toBeGreaterThan(0);
+		expect(m.t.protected).toBe(true);
+		expect(m.t.protectedLocked).toBe(true);
+		expect(m.upgradeProgress).toBe('');
+		await A.plugin.onunload();
+	});
+
+	it('checkHealthOnUpdate repairs corrupt local index entries and runs silent check on version upgrade without losing files', async () => {
+		const drive = new FakeDrive('probe');
+		const A = await device(drive);
+		A.local.put('Sicuro.md', 'contenuto prezioso');
+		const m = await connect(A, 'Ambraia', 'gdrive');
+		await cycle(A);
+
+		// Inject corrupted entry in local index & simulate older audited version
+		(m as any).state.base[''] = { hash: null };
+		(m as any).state.base['rotto.md'] = 'corrotto';
+		A.app.saveLocalStorage('ambraia-audit-ver', '1.0.9');
+		const res = m.checkHealthOnUpdate();
+		expect(res.repaired).toBe(true);
+		expect(res.upgraded).toBe(true);
+		expect((m as any).state.base['rotto.md']).toBeUndefined();
+		expect((m as any).state.base['']).toBeUndefined();
+		expect(A.local.get('Sicuro.md')).toBe('contenuto prezioso');
+		await A.plugin.onunload();
+	});
 });

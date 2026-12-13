@@ -139,7 +139,10 @@ export class LiveServer {
 		if (!p) {
 			// the reader first asks without a password: that is not a wrong guess
 			if (!proofMatches(await liveK1(secret, ''), req)) this.fails.set(rec.id, [...recent, now]);
-			return { error: 'password' };
+			return {
+				error: 'password',
+				profiles: rec.profiles.map((x) => ({ label: x.label, password: x.password, canEdit: x.canEdit })),
+			};
 		}
 		return req.op === 'save' ? this.save(rec, p, req) : this.open(relay, rec, p, req, m);
 	}
@@ -169,6 +172,7 @@ export class LiveServer {
 				canEdit: p.canEdit,
 				profile: p.label,
 				session: p.canEdit ? makeSession(unb64u(rec.skey)!, p.id, n, until) : '',
+				profiles: rec.profiles.map((x) => ({ label: x.label, password: x.password, canEdit: x.canEdit })),
 			},
 		};
 	}

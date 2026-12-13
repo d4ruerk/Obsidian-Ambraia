@@ -7,7 +7,7 @@ import type { HttpReq, Transport } from '../src/ai/client';
 installDomShim();
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.0.0', dir: '.obsidian/plugins/ambraia' };
+const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.1.0', dir: '.obsidian/plugins/ambraia' };
 let AmbraiaPlugin: any;
 let inline: typeof import('../src/ai/inline');
 beforeAll(async () => {
@@ -62,11 +62,18 @@ describe('plugin wiring', () => {
 		expect(text).toMatch(/Aggiungi un modello/);
 		expect(text).toContain('qwen3-8b');
 		expect(text).toMatch(/Ricerca semantica/);
-		expect(showSettingsPage(tab, 'calendar').textContent).toMatch(/Primo giorno della settimana/);
+		expect(showSettingsPage(tab, 'general').textContent).toMatch(/Primo giorno della settimana/);
 		plugin.settings.aiEnabled = false;
 		const off = showSettingsPage(tab, 'ai').textContent;
 		expect(off).toMatch(/Attiva l’AI/);
+		expect(off).not.toMatch(/AI disattivata/);
 		expect(off).not.toMatch(/Ricerca semantica/);
+		const offEl = showSettingsPage(tab, 'ai') as HTMLElement;
+		expect(offEl.querySelector('.ambraia-set-status-row')).toBeNull();
+		expect(offEl.querySelector('.ambraia-help-btn')).not.toBeNull();
+		const { PRESETS } = await import('../src/ai/providers');
+		const unsloth = PRESETS.find((p) => p.id === 'unsloth');
+		expect(unsloth).toMatchObject({ id: 'unsloth', kind: 'openai', local: true, baseUrl: 'http://localhost:8888/v1' });
 	});
 
 	it('saves and reloads settings with AI fields intact; bad values are repaired', async () => {

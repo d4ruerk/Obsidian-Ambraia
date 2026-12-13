@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { FakeApp, FakeDrive, FakeLocal, installDomShim } from './app-fake';
 
 installDomShim();
-const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.0.0', author: 'd4ruerk1', dir: '.obsidian/plugins/ambraia' };
+const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.1.0', author: 'd4ruerk', dir: '.obsidian/plugins/ambraia' };
 let AmbraiaPlugin: any;
 let setupModal: typeof import('../src/sync/setupModal');
 beforeAll(async () => {
@@ -46,7 +46,7 @@ describe('settings as floating horizontal tabs', () => {
 		const bar = root.querySelector('.ambraia-set-tabs')!;
 		expect(bar.getAttribute('role')).toBe('tablist');
 		const tabs = [...bar.querySelectorAll('.ambraia-set-tab')] as HTMLElement[];
-		expect(tabs.length).toBe(6);
+		expect(tabs.length).toBe(4);
 		const opened: string[] = [];
 		const { Modal } = (await import('obsidian')) as any;
 		const origOpen = Modal.prototype.open;
@@ -143,61 +143,64 @@ describe('settings as floating horizontal tabs', () => {
 		const tab = A.plugin.settingTabs[0];
 		tab.display();
 		(tab.containerEl.querySelector('.ambraia-set-tab[data-section="sync"]') as HTMLElement).click();
-		const { Modal } = (await import('obsidian')) as any;
-		let pm: any = null;
-		const origOpen = Modal.prototype.open;
-		Modal.prototype.open = function (this: any) {
-			if (this instanceof setupModal.PairModal) pm = this;
-			return origOpen.call(this);
+		const { Modal, net } = (await import('obsidian')) as any;
+		const topics = new Map<string, string[]>();
+		net.handler = async (req: any) => {
+			const u = new URL(req.url);
+			const parts = u.pathname.split('/').filter(Boolean);
+			if (req.method === 'POST') {
+				const list = topics.get(parts[0]) ?? [];
+				list.push(JSON.stringify({ id: 'm' + (list.length + 1), time: Math.floor(Date.now() / 1000), topic: parts[0], event: 'message', message: String(req.body ?? '') }));
+				topics.set(parts[0], list);
+				return { status: 200, text: '{}' };
+			}
+			return { status: 200, text: (topics.get(parts[0]) ?? []).join('\n') };
 		};
 		try {
-			buttons(tab.containerEl, 'Collega un dispositivo')[0].click();
-		} finally {
-			Modal.prototype.open = origOpen;
-		}
-		expect(pm).toBeTruthy();
-		await until(() => !!pm.offer);
-		const shown = pm.contentEl.querySelector('.ambraia-pair-code')!.textContent as string;
-		expect(shown).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
-		const code = shown.replace('-', '');
-		expect(code.length).toBe(8);
-		expect(pm.contentEl.querySelector('.ambraia-pair-timer')!.textContent).toMatch(/\d+:\d\d/);
-		// the client ID to reuse on the other device (own app)
-		expect(pm.contentEl.textContent).toContain('c.apps.googleusercontent.com');
+			let pm: any = null;
+			const origOpen = Modal.prototype.open;
+			Modal.prototype.open = function (this: any) {
+				if (this instanceof setupModal.PairModal) pm = this;
+				return origOpen.call(this);
+			};
+			try {
+				buttons(tab.containerEl, 'Collega un dispositivo')[0].click();
+			} finally {
+				Modal.prototype.open = origOpen;
+			}
+			expect(pm).toBeTruthy();
+			await until(() => !!pm.session);
+			const shown = pm.contentEl.querySelector('.ambraia-pair-url')!.textContent as string;
+			expect(shown).toMatch(/^obsidian:\/\/ambraia-pair\?payload=v2\./);
+			expect(pm.contentEl.querySelector('.ambraia-qr-svg')).toBeTruthy();
+			expect(pm.contentEl.querySelector('.ambraia-pair-timer')!.textContent).toMatch(/\d+:\d\d/);
+			expect(pm.session.requiresPin).toBe(true);
+			const pin: string = pm.session.pin;
+			expect(pin).toMatch(/^\d{8}$/);
 
-		// new device: "I already have Ambraia" → Google Drive → sign in → code
-		const B = await device(drive);
-		const m: any = new setupModal.SetupModal(B.app, B.plugin);
-		m.open();
-		(m.contentEl.querySelector('.ambraia-choice') as HTMLElement).click();
-		expect(step(m)).toBe('link');
-		([...m.contentEl.querySelectorAll('.ambraia-provider')].find((c: any) => c.textContent.startsWith('Google Drive')) as HTMLElement).click();
-		expect(step(m)).toBe('connect');
-		expect(settingInputs(m.contentEl, 'Client ID').length).toBe(1); // same app as the other device
-		await m.afterSignIn({ provider: 'gdrive', clientId: 'c.apps.googleusercontent.com', clientSecret: 's', refreshToken: 'rB' });
-		expect(step(m)).toBe('code');
-		const input = m.contentEl.querySelector('.ambraia-pair-input') as HTMLInputElement;
-		// typing formats as XXXX-XXXX and is case-insensitive
-		input.value = code.toLowerCase();
-		input.dispatchEvent(new Event('input'));
-		expect(input.value).toBe(shown);
-		buttons(m.contentEl, 'Collega')[0].click();
-		// nothing arrives until the first device approves: both show the same 6 digits
-		await until(() => !!m.contentEl.querySelector('.ambraia-pair-check'), 10000);
-		await until(() => buttons(pm.contentEl, 'Approva').length > 0, 10000);
-		expect(pm.contentEl.querySelector('.ambraia-pair-check')!.textContent).toBe(m.contentEl.querySelector('.ambraia-pair-check')!.textContent);
-		expect(pm.contentEl.querySelector('.ambraia-pair-check')!.textContent).toMatch(/^\d{3} ?\d{3}$/);
-		buttons(pm.contentEl, 'Approva')[0].click();
-		await until(() => step(m) === 'done', 15000);
-		const bm = B.plugin.sync.managers[0];
-		expect(bm.folder).toBe('Vault');
-		expect(bm.credentials.refreshToken).toBe('rB');
-		await B.plugin.sync.syncNow();
-		await B.plugin.sync.idle();
-		expect(new TextDecoder().decode(await B.local.read('Nota.md'))).toBe('ciao');
-		m.close();
-		// the first device shows the confirmation
-		await until(() => /Dispositivo collegato/.test(pm.contentEl.textContent), 10000);
-		pm.close();
+			// new device: opens the 1-click link (PairRedeemModal) and enters the 8-digit PIN
+			const B = await device(drive);
+			const { PairRedeemModal } = await import('../src/sync/modals');
+			const rm: any = new PairRedeemModal(B.app, B.plugin.sync, shown);
+			rm.open();
+			await until(() => !!rm.contentEl.querySelector('input'), 8000);
+			const input = rm.contentEl.querySelector('input') as HTMLInputElement;
+			input.value = pin;
+			input.dispatchEvent(new Event('input'));
+			buttons(rm.contentEl, 'Ripristina sincronizzazione')[0].click();
+			await until(() => B.plugin.sync.managers.length > 0, 15000);
+			const bm = B.plugin.sync.managers[0];
+			expect(bm.folder).toBe('Vault');
+			expect(bm.credentials.refreshToken).toBe('rA');
+			await B.plugin.sync.syncNow();
+			await B.plugin.sync.idle();
+			expect(new TextDecoder().decode(await B.local.read('Nota.md'))).toBe('ciao');
+			rm.close();
+			// the first device shows the confirmation
+			await until(() => /Configurazione trasferita/.test(pm.contentEl.textContent), 10000);
+			pm.close();
+		} finally {
+			net.handler = null;
+		}
 	}, 40000);
 });

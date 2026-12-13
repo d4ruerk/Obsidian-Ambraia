@@ -63,9 +63,11 @@ describe('whole vault folder sync (ObsidianLocal)', () => {
 		const only = async (o: Parameters<typeof opts>[0]) => (await new ObsidianLocal(fakeApp(), opts(o)).list()).filter((e) => !e.isFolder && e.path.startsWith('.obsidian')).map((e) => e.path);
 		expect(await only({ s: false, a: false, p: false })).toEqual([]);
 		const noPlugins = await only({ p: false });
-		expect(noPlugins.some((p) => p.includes('/plugins/'))).toBe(false);
+		expect(noPlugins.filter((p) => p !== `${PLUGIN}/data.json`).some((p) => p.includes('/plugins/'))).toBe(false);
+		expect(noPlugins).toContain(`${PLUGIN}/data.json`);
 		expect(noPlugins).not.toContain('.obsidian/community-plugins.json');
 		expect(noPlugins).toContain('.obsidian/hotkeys.json');
+		expect(await only({ s: false, p: false })).not.toContain(`${PLUGIN}/data.json`);
 		const noLook = await only({ a: false });
 		expect(noLook.some((p) => p.includes('themes') || p.includes('snippets') || p.endsWith('appearance.json'))).toBe(false);
 	});
@@ -75,5 +77,32 @@ describe('whole vault folder sync (ObsidianLocal)', () => {
 		for (const p of ['Archive/x.md', 'a/b.tmp', '.git/config', 'x/.DS_Store', '.hidden/n.md', '.trash/a.md', `${PLUGIN}/link.ambraia`, `${PLUGIN}/sync-state.json`, '.obsidian/workspace.json'])
 			expect(l.isIgnored(p), p).toBe(true);
 		for (const p of ['Archivio/x.md', 'a/b.md', '.obsidian/plugins/dataview/data.json', `${PLUGIN}/data.json`]) expect(l.isIgnored(p), p).toBe(false);
+	});
+
+	it('notes toggle, templates toggle and per-note exclusions', async () => {
+		const seedApp = fakeApp();
+		const mkFile = (p: string) => {
+			const f = new TFile();
+			(f as any).path = p;
+			(f as any).stat = { mtime: 1, size: 3 };
+			return f;
+		};
+		const extra = [mkFile('Modelli/Verbale.md'), mkFile('Cartella/Extra.md')];
+		const origAll = seedApp.vault.getAllLoadedFiles();
+		seedApp.vault.getAllLoadedFiles = () => [...origAll, ...extra];
+		const listPaths = async (o: Record<string, unknown>) =>
+			(await new ObsidianLocal(seedApp, { ...opts(), ...o }).list()).filter((e) => !e.isFolder).map((e) => e.path);
+
+		expect(await listPaths({ syncNotes: false, configSettings: false, configAppearance: false, configPlugins: false })).toEqual([]);
+		const noNotesWithSettings = await listPaths({ syncNotes: false, configAppearance: false, configPlugins: false });
+		expect(noNotesWithSettings).not.toContain('Notes/a.md');
+		expect(noNotesWithSettings).toContain('.obsidian/hotkeys.json');
+		expect(noNotesWithSettings).toContain(`${PLUGIN}/data.json`);
+
+		const noTemplates = await listPaths({ syncTemplates: false, templatesFolder: 'Modelli', configSettings: false, configAppearance: false, configPlugins: false });
+		expect(noTemplates).toEqual(['Notes/a.md', 'img.png', 'Cartella/Extra.md']);
+
+		const excluded = await listPaths({ excludedNotes: ['Notes/a.md'], configSettings: false, configAppearance: false, configPlugins: false });
+		expect(excluded).toEqual(['img.png', 'Modelli/Verbale.md', 'Cartella/Extra.md']);
 	});
 });

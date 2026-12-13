@@ -5,7 +5,7 @@ import { FakeApp, FakeDrive, FakeLocal, installDomShim } from './app-fake';
 import { merge2, merge3, isMergeable } from '../src/sync/merge';
 
 installDomShim();
-const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.0.0', dir: '.obsidian/plugins/ambraia' };
+const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.1.0', dir: '.obsidian/plugins/ambraia' };
 let AmbraiaPlugin: any;
 beforeAll(async () => {
 	AmbraiaPlugin = (await import('../src/main')).default;
@@ -189,7 +189,7 @@ describe('two devices edit the same note: always one version in the cloud', () =
 
 	it('with end-to-end encryption too', async () => {
 		const { drive, A, B } = await pair();
-		await A.mgr.setupEncryption({ password: 'chiave principale molto lunga 1', alg: 'aes-gcm', names: true, kdf: 'pbkdf2' });
+		await A.mgr.setupProtected('chiave principale molto lunga 1');
 		await cycle(B);
 		await B.mgr.unlock('chiave principale molto lunga 1', true);
 		await cycle(A, B);
@@ -199,8 +199,13 @@ describe('two devices edit the same note: always one version in the cloud', () =
 		await cycle(B, A);
 		expect(files(A)).toEqual({ 'Nota.md': 'Titolo\n\nUno (A)\nDue\nTre (B)\n' });
 		expect(files(B)).toEqual(files(A));
-		expect(cloudFiles(drive).length).toBe(1);
-	});
+		// In VFS mode, only one live file node exists and no plaintext names exist on cloud
+		const liveNodes = Object.values(A.mgr.state.vfs!.nodes).filter((n) => !n.deleted && n.kind === 'file');
+		expect(liveNodes.length).toBe(1);
+		for (const f of drive.files.values()) {
+			if (!drive.isTrashed(f.id)) expect(f.name).not.toContain('Nota');
+		}
+	}, 30_000);
 
 	it('an old "keep both" setting is ignored: still one version', async () => {
 		const { drive, A, B } = await pair();

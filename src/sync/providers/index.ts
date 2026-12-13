@@ -7,7 +7,7 @@ import { Dropbox } from './dropbox';
 import { OneDrive } from './onedrive';
 import { PCloud } from './pcloud';
 import { LocalFolder } from './localFolder';
-import { KEYFILE } from '../crypto';
+import { KEYFILE_V1, KEYFILE_V2 } from '../crypto';
 
 export type ProviderId = 'gdrive' | 'dropbox' | 'onedrive' | 'pcloud' | 'mega' | 'proton';
 
@@ -171,7 +171,7 @@ export interface RemoteOptions {
 export function makeRemote(http: HttpFn, c: Credentials, o: RemoteOptions): { remote: Remote; tokens: TokenManager | null } {
 	if (c.provider === 'mega' || c.provider === 'proton') {
 		if (!o.localBase) throw new AuthError('no-folder');
-		const l = new LocalFolder(o.localBase, o.folder, [KEYFILE]) as Remote;
+		const l = new LocalFolder(o.localBase, o.folder, [KEYFILE_V2, KEYFILE_V1]) as Remote;
 		l.account = async () => o.localBase!;
 		return { remote: l, tokens: null };
 	}

@@ -72,6 +72,14 @@ export interface EngineOptions {
 	conflictMode?: 'merge' | 'copy';
 	/** Last-synced text of notes, needed to merge (without it the newer version wins). */
 	bases?: BaseStore;
+	/** Short mutex around local vault writes so multiple cloud providers sync network I/O in parallel. */
+	withVaultLock?: <T>(fn: () => Promise<T>) => Promise<T>;
+	/** Anti-echo hook called right before mutating a local path. */
+	onLocalWrite?: (path: string, sha256: string) => void;
+	/** Periodic persistence callback (called every 10 operations for mobile resilience). */
+	onProgress?: (state: SyncState) => Promise<void>;
+	/** Active devices list (used for deterministic delta compaction leader election). */
+	activeDevices?: Array<{ id: string; lastSeen: number }>;
 }
 
 const enc = (s: string) => new TextEncoder().encode(s).buffer;
@@ -127,6 +135,10 @@ export class SyncEngine {
 		private remote: RemoteAPI,
 		private opts: EngineOptions,
 	) {}
+
+	private async vaultLock<T>(fn: () => Promise<T>): Promise<T> {
+		return this.opts.withVaultLock ? this.opts.withVaultLock(fn) : fn();
+	}
 
 	private log(msg: string) {
 		this.opts.log?.(msg);
@@ -288,7 +300,8 @@ export class SyncEngine {
 		}
 		const B = base[a.path];
 		const remoteTime = Date.parse(a.remote.modifiedTime ?? '');
-		const localNewer = !(remoteTime > a.local.entry.mtime);
+		const localTime = a.local.entry.mtime;
+		const localNewer = Math.abs(remoteTime - localTime) < 1000 ? (localHash > remoteHash) : !(remoteTime > localTime);
 		let result: ArrayBuffer | null = null;
 		let clean = false;
 		if (isMergeable(a.path)) {
@@ -320,7 +333,11 @@ export class SyncEngine {
 		const hash = md5(result);
 		if (hash !== localHash) {
 			// local first: if the upload fails, the next cycle merges again from here (nothing lost)
-			await this.local.write(a.path, result);
+			await this.vaultLock(async () => {
+				const sha = await crypto.subtle.digest('SHA-256', new Uint8Array(result!)).then((h) => Array.from(new Uint8Array(h), (x) => x.toString(16).padStart(2, '0')).join(''));
+				this.opts.onLocalWrite?.(a.path, sha);
+				await this.local.write(a.path, result!);
+			});
 		}
 		let rev = a.remote.rev;
 		let id = a.remote.id;
@@ -541,6 +558,7 @@ export class SyncEngine {
 				this.report.quota = 'preflight';
 			}
 		}
+		let opsDone = 0;
 		for (const a of actions) {
 			if (held && isUpload(a)) {
 				this.report.heldBack.push(a.path);
@@ -549,6 +567,7 @@ export class SyncEngine {
 			}
 			try {
 				await this.execute(a);
+				if (++opsDone % 10 === 0) await this.opts.onProgress?.(this.state);
 			} catch (e) {
 				if (e instanceof NetworkError || e instanceof AuthError) throw e;
 				if (e instanceof QuotaError) {
@@ -700,9 +719,13 @@ export class SyncEngine {
 			const dst = await this.local.stat(m.to);
 			if (!src || dst || this.state.base[m.to]) continue; // fall back to content reconciliation
 			try {
-				const parent = parentOf(m.to);
-				if (parent && !(await this.local.stat(parent))) await this.local.mkdir(parent);
-				await this.local.rename(m.from, m.to);
+				await this.vaultLock(async () => {
+					const parent = parentOf(m.to);
+					if (parent && !(await this.local.stat(parent))) await this.local.mkdir(parent);
+					this.opts.onLocalWrite?.(m.from, '');
+					this.opts.onLocalWrite?.(m.to, '');
+					await this.local.rename(m.from, m.to);
+				});
 				this.moveBase(m.from, m.to);
 				this.ensureBaseAncestors(m.to);
 				candidates.add(m.to);
@@ -866,7 +889,7 @@ export class SyncEngine {
 			return null;
 		}
 		const localChanged = !L || L.md5 !== B.md5;
-		const remoteChanged = !R || R.id !== B.id || R.rev !== B.rev;
+		const remoteChanged = !R || R.id !== B.id || (R.hash && B.md5 ? R.hash !== B.md5 : (R.rev !== undefined && B.rev !== undefined ? R.rev !== B.rev : (R.size !== B.size || Date.parse(R.modifiedTime ?? '') !== (B.mtime ?? 0))));
 		if (!localChanged && !remoteChanged) {
 			if (L && (B.mtime !== L.entry.mtime || B.size !== L.entry.size)) return [{ kind: 'touch-base', path: p, local: L }];
 			return null;
@@ -910,7 +933,12 @@ export class SyncEngine {
 				return;
 			}
 			case 'mkdir-local': {
-				if (!(await this.local.stat(a.path))) await this.local.mkdir(a.path);
+				await this.vaultLock(async () => {
+					if (!(await this.local.stat(a.path))) {
+						this.opts.onLocalWrite?.(a.path, '');
+						await this.local.mkdir(a.path);
+					}
+				});
 				base[a.path] = { id: a.remote.id, isFolder: true };
 				this.ensureBaseAncestors(a.path);
 				this.report.downloaded.push(a.path + '/');
@@ -977,10 +1005,6 @@ export class SyncEngine {
 				return;
 			}
 			case 'download': {
-				if (!(await this.localStillMatches(a.path, a.local))) {
-					this.report.retry.push(a.path);
-					return;
-				}
 				const data = await this.remote.download(a.remote.id);
 				const hash = md5(data);
 				if (a.remote.hash && a.remote.hash !== hash) {
@@ -988,20 +1012,29 @@ export class SyncEngine {
 					this.report.retry.push(a.path);
 					return;
 				}
+				const sha = await crypto.subtle.digest('SHA-256', new Uint8Array(data)).then((h) => Array.from(new Uint8Array(h), (x) => x.toString(16).padStart(2, '0')).join(''));
 				// set base before writing so the resulting modify event is a no-op
 				const had = base[a.path];
-				base[a.path] = { id: a.remote.id, isFolder: false, md5: hash, rev: a.remote.rev };
-				try {
-					await this.local.write(a.path, data);
-				} catch (e) {
-					// never leave a base entry for a file that was not written: it would look deleted locally
-					if (had) base[a.path] = had;
-					else delete base[a.path];
-					throw e;
-				}
-				const st = await this.local.stat(a.path);
-				base[a.path].mtime = st?.mtime;
-				base[a.path].size = st?.size;
+				await this.vaultLock(async () => {
+					if (!(await this.localStillMatches(a.path, a.local))) {
+						this.report.retry.push(a.path);
+						return;
+					}
+					base[a.path] = { id: a.remote.id, isFolder: false, md5: hash, sha256: sha, rev: a.remote.rev };
+					try {
+						this.opts.onLocalWrite?.(a.path, sha);
+						await this.local.write(a.path, data);
+					} catch (e) {
+						// never leave a base entry for a file that was not written: it would look deleted locally
+						if (had) base[a.path] = had;
+						else delete base[a.path];
+						throw e;
+					}
+					const st = await this.local.stat(a.path);
+					base[a.path].mtime = st?.mtime;
+					base[a.path].size = st?.size;
+				});
+				if (!base[a.path] || base[a.path] === had) return;
 				this.ensureBaseAncestors(a.path);
 				await this.remember(a.path, data, hash);
 				this.report.downloaded.push(a.path);
@@ -1023,21 +1056,28 @@ export class SyncEngine {
 				return;
 			}
 			case 'delete-local': {
-				if (a.isFolder) {
-					const kids = await this.local.children(a.path);
-					if (kids.length > 0) {
-						// local content survived: re-create the folder on Drive
-						delete base[a.path];
-						await this.ensureRemoteFolder(a.path);
+				let recreateFolder = false;
+				let skip = false;
+				await this.vaultLock(async () => {
+					if (a.isFolder) {
+						const kids = await this.local.children(a.path);
+						if (kids.length > 0) {
+							delete base[a.path];
+							recreateFolder = true;
+							return;
+						}
+					} else if (!(await this.localStillMatches(a.path, a.local))) {
+						this.report.retry.push(a.path);
+						skip = true;
 						return;
 					}
-				} else if (!(await this.localStillMatches(a.path, a.local))) {
-					this.report.retry.push(a.path);
-					return;
-				}
-				delete base[a.path];
-				await this.local.remove(a.path);
-				this.report.deletedLocal.push(a.path);
+					delete base[a.path];
+					this.opts.onLocalWrite?.(a.path, '');
+					await this.local.remove(a.path);
+					this.report.deletedLocal.push(a.path);
+				});
+				if (recreateFolder) await this.ensureRemoteFolder(a.path);
+				if (skip || recreateFolder) return;
 				return;
 			}
 			case 'conflict': {

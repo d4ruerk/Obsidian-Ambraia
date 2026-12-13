@@ -752,6 +752,27 @@ export class FakeDrive {
 			async vaultFolders() {
 				return [...new Set([...d.files.values()].filter((f) => typeof f.root === 'string' && !f.trashed).map((f) => f.root as string))];
 			},
+			async listFolders(parentPath = '') {
+				guard('listFolders');
+				const roots = [...new Set([...d.files.values()].filter((f) => typeof f.root === 'string' && !f.trashed).map((f) => f.root as string))];
+				const p = parentPath.replace(/^\/+|\/+$/g, '');
+				const out = new Set<string>();
+				if (!p) {
+					for (const r of roots) {
+						const seg = r.split('/')[0];
+						if (seg) out.add(seg);
+					}
+					return [...out].sort();
+				}
+				const pref = p + '/';
+				for (const r of roots) {
+					if (r.startsWith(pref)) {
+						const seg = r.slice(pref.length).split('/')[0];
+						if (seg) out.add(seg);
+					}
+				}
+				return [...out].sort();
+			},
 			async createRoot() {
 				guard('createRoot');
 				return d.pub(d.new({ name: key, isFolder: true, root: key, parentId: 'mydrive' }));

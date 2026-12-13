@@ -7,6 +7,10 @@ export interface LocalOptions {
 	configSettings: boolean;
 	configAppearance: boolean;
 	configPlugins: boolean;
+	syncNotes?: boolean;
+	syncTemplates?: boolean;
+	excludedNotes?: string[];
+	templatesFolder?: string;
 	ignorePatterns: string;
 	pluginDir: string;
 }
@@ -32,6 +36,8 @@ export function globToRegExp(glob: string): RegExp {
 
 export class ObsidianLocal implements LocalFS {
 	private patterns: RegExp[] = [];
+	private excludedSet = new Set<string>();
+	private tplFolder = '';
 
 	constructor(private app: App, private opts: LocalOptions) {
 		this.setOptions(opts);
@@ -44,6 +50,8 @@ export class ObsidianLocal implements LocalFS {
 			.map((l) => l.trim())
 			.filter((l) => l && !l.startsWith('#'))
 			.map(globToRegExp);
+		this.excludedSet = new Set((opts.excludedNotes ?? []).map((p) => p.replace(/^\/+|\/+$/g, '')).filter(Boolean));
+		this.tplFolder = (opts.templatesFolder ?? '').replace(/^\/+|\/+$/g, '');
 	}
 
 	get configDir() {
@@ -61,16 +69,24 @@ export class ObsidianLocal implements LocalFS {
 		const top = rel.split('/')[0];
 		const own = this.opts.pluginDir;
 		if (p === own || p.startsWith(own + '/')) {
-			// code, styles and UI settings; never the sync state (credentials live in the OS secret storage)
-			if (!this.opts.configPlugins) return false;
 			const f = p.slice(own.length + 1);
-			return f === '' || f === 'main.js' || f === 'manifest.json' || f === 'styles.css' || f === 'data.json';
+			if (f === 'calendar.json') return true;
+			if (f === 'data.json') return this.opts.configSettings || this.opts.configPlugins;
+			// code and styles (credentials stay in OS secretStorage)
+			if (!this.opts.configPlugins) return false;
+			return f === '' || f === 'main.js' || f === 'manifest.json' || f === 'styles.css';
 		}
 		if (/^workspace(-mobile)?\.json$|^workspaces\.json$|^\.?cache|^graph\.json$/.test(top)) return false;
 		if (top === 'themes' || top === 'snippets' || top === 'appearance.json') return this.opts.configAppearance;
 		if (top === 'plugins' || top === 'community-plugins.json') return this.opts.configPlugins;
+		if (top === 'templates.json') return this.opts.syncTemplates !== false || this.opts.configSettings;
 		if (rel.includes('/')) return false;
 		return this.opts.configSettings && rel.endsWith('.json');
+	}
+
+	private isTemplatePath(p: string): boolean {
+		if (!this.tplFolder) return false;
+		return p === this.tplFolder || p.startsWith(this.tplFolder + '/');
 	}
 
 	isIgnored(p: string): boolean {
@@ -81,6 +97,12 @@ export class ObsidianLocal implements LocalFS {
 		if (/(^|\/)(\.git|\.DS_Store|Thumbs\.db|desktop\.ini|node_modules)(\/|$)/.test(p)) return true;
 		if (this.isConfigPath(p)) return !this.configAllowed(p);
 		if (p.split('/').some((seg) => seg.startsWith('.'))) return true;
+		if (this.isTemplatePath(p)) {
+			if (this.opts.syncTemplates === false) return true;
+		} else {
+			if (this.opts.syncNotes === false) return true;
+			if (this.excludedSet.has(p)) return true;
+		}
 		return this.patterns.some((r) => r.test(p));
 	}
 
@@ -91,7 +113,7 @@ export class ObsidianLocal implements LocalFS {
 			if (f instanceof TFile) out.push({ path: f.path, isFolder: false, mtime: f.stat.mtime, size: f.stat.size });
 			else if (f instanceof TFolder) out.push({ path: f.path, isFolder: true, mtime: 0, size: 0 });
 		}
-		if (this.opts.configSettings || this.opts.configAppearance || this.opts.configPlugins) {
+		if (this.opts.configSettings || this.opts.configAppearance || this.opts.configPlugins || true) {
 			await this.listConfig(this.configDir, out, 0);
 		}
 		return out;
@@ -127,8 +149,9 @@ export class ObsidianLocal implements LocalFS {
 	}
 
 	private hasAllowedDescendant(folder: string) {
-		// plugins/ is listed only when plugin syncing is on; own plugin folder is partially synced
-		return this.opts.configPlugins && (this.opts.pluginDir.startsWith(folder + '/') || folder === this.opts.pluginDir);
+		// plugins/ is listed when plugin syncing is on; own plugin folder holds calendar.json & data.json
+		if (this.opts.pluginDir.startsWith(folder + '/') || folder === this.opts.pluginDir) return true;
+		return this.opts.configPlugins;
 	}
 
 	async stat(p: string): Promise<LocalEntry | null> {
@@ -171,6 +194,14 @@ export class ObsidianLocal implements LocalFS {
 		if (this.isConfigPath(p)) {
 			await this.ensureFolder(parent);
 			await this.app.vault.adapter.writeBinary(p, data);
+			if (p.endsWith('calendar.json')) {
+				try {
+					const am = (this.app as any).plugins?.plugins?.ambraia;
+					if (am?.calendarStore) void am.calendarStore.load();
+				} catch {
+					/* ignore */
+				}
+			}
 			return;
 		}
 		const existing = this.app.vault.getAbstractFileByPath(p);

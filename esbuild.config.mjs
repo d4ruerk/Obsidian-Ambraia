@@ -12,18 +12,33 @@ if (fs.existsSync('apps.json')) {
     if (a && typeof a.clientId === 'string' && a.clientId && !/x{6}|^0{8}-/.test(a.clientId)) apps[id] = { clientId: a.clientId, ...(a.clientSecret ? { clientSecret: String(a.clientSecret) } : {}) };
   }
 }
+// Inline Argon2id Web Worker bundle (avoids CSP/path issues on desktop and mobile WebViews)
+let kdfWorkerCode = '';
+if (fs.existsSync('src/sync/kdfWorkerScript.ts')) {
+  const wRes = await esbuild.build({
+    entryPoints: ['src/sync/kdfWorkerScript.ts'],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    target: 'es2022',
+    legalComments: 'none',
+    charset: 'utf8',
+    minify: prod,
+  });
+  kdfWorkerCode = wRes.outputFiles?.[0]?.text ?? '';
+}
 // licence notices kept in the released main.js (MIT requires them in every copy, also when minified)
 const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
 const MIT = `Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.`;
-const banner = `/*! ${manifest.name} ${manifest.version} — https://github.com/d4ruerk1/Obsidian-Ambraia
-Copyright (c) 2026 d4ruerk1 — Apache License 2.0 (see below).
+const banner = `/*! ${manifest.name} ${manifest.version} — https://github.com/d4ruerk/Obsidian-Ambraia
+Copyright (c) 2026 d4ruerk — GNU General Public License v3.0 (GPL-3.0).
 
 Includes code from @noble/ciphers and @noble/hashes — Copyright (c) 2022 Paul Miller (https://paulmillr.com) — MIT License.
-Cover previews: photos from Unsplash (Unsplash License). Service marks: Simple Icons (CC0 1.0); trademarks belong to their owners.\nSee THIRD_PARTY_NOTICES.md in the repository.
+Service marks: Simple Icons (CC0 1.0); trademarks belong to their owners. Interface icons: Lucide (ISC, via Obsidian).\nSee THIRD_PARTY_NOTICES.md in the repository.
 
-The Apache License 2.0 applies to Ambraia and to @noble/ciphers and @noble/hashes:
+Ambraia is licensed under the GNU General Public License v3.0 (GPL-3.0). Third-party components (@noble/ciphers and @noble/hashes) are licensed under the MIT License:
 ${MIT}
 */`;
 const ctx = await esbuild.context({
@@ -41,16 +56,29 @@ const ctx = await esbuild.context({
   minifyWhitespace: prod,
   minifySyntax: prod, // identifiers are kept readable for reviewers
   outfile: 'main.js',
-  define: { __AMBRAIA_APPS__: JSON.stringify(apps) },
+  define: {
+    __AMBRAIA_APPS__: JSON.stringify(apps),
+    __AMBRAIA_KDF_WORKER__: JSON.stringify(kdfWorkerCode),
+  },
   plugins: [i18nPlugin()],
 });
 // styles.css is generated (minified) from src/styles.css
 const css = await esbuild.context({ entryPoints: ['src/styles.css'], bundle: true, minify: prod, outfile: 'styles.css', logLevel: 'info' });
 // static page that opens shared links (docs/share, published with GitHub Pages): no Obsidian, no i18n
-const viewerBanner = `/*! ${manifest.name} share viewer ${manifest.version} — https://github.com/d4ruerk1/Obsidian-Ambraia
-Copyright (c) 2026 d4ruerk1 — Apache License 2.0.
+const viewerBanner = `/*! ${manifest.name} share viewer ${manifest.version} — https://github.com/d4ruerk/Obsidian-Ambraia
+Copyright (c) 2026 d4ruerk — GNU General Public License v3.0 (GPL-3.0).
 Includes code from @noble/ciphers and @noble/hashes — Copyright (c) 2022 Paul Miller (https://paulmillr.com) — MIT License.
 ${MIT}
 */`;
 const viewer = await esbuild.context({ entryPoints: ['src/share/viewer.ts'], bundle: true, format: 'iife', target: 'es2022', legalComments: 'none', banner: { js: viewerBanner }, charset: 'utf8', logLevel: 'info', minify: prod, outfile: 'docs/share/viewer.js' });
-if (prod) { await ctx.rebuild(); await css.rebuild(); await viewer.rebuild(); process.exit(0); } else { await ctx.watch(); await css.watch(); await viewer.watch(); }
+const contexts = [ctx, css, viewer];
+if (fs.existsSync('src/pair/launcher.ts')) {
+  const pairBanner = `/*! ${manifest.name} pair launcher ${manifest.version} — https://github.com/d4ruerk/Obsidian-Ambraia\nCopyright (c) 2026 d4ruerk — GNU General Public License v3.0 (GPL-3.0).\n*/`;
+  contexts.push(await esbuild.context({ entryPoints: ['src/pair/launcher.ts'], bundle: true, format: 'iife', target: 'es2022', legalComments: 'none', banner: { js: pairBanner }, charset: 'utf8', logLevel: 'info', minify: prod, outfile: 'docs/pair/pair.js' }));
+}
+if (prod) {
+  for (const c of contexts) await c.rebuild();
+  process.exit(0);
+} else {
+  for (const c of contexts) await c.watch();
+}

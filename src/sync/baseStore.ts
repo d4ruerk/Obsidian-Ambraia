@@ -32,7 +32,7 @@ export class FileBaseStore implements BaseStore {
 	}
 
 	async get(md5: string): Promise<string | null> {
-		if (!/^[0-9a-f]{32}$/.test(md5)) return null;
+		if (!/^[0-9a-f]{32,64}$/.test(md5)) return null;
 		const a = this.app.vault.adapter;
 		try {
 			if (hasStreams() && (await a.exists(this.path(md5, true)))) return await inflate(await a.readBinary(this.path(md5, true)));
@@ -45,7 +45,7 @@ export class FileBaseStore implements BaseStore {
 	}
 
 	async put(md5: string, text: string): Promise<void> {
-		if (!/^[0-9a-f]{32}$/.test(md5) || this.known.has(md5)) return;
+		if (!/^[0-9a-f]{32,64}$/.test(md5) || this.known.has(md5)) return;
 		const a = this.app.vault.adapter;
 		let packed: ArrayBuffer | null = null;
 		if (hasStreams()) {
@@ -76,7 +76,7 @@ export class FileBaseStore implements BaseStore {
 		try {
 			const { files } = await a.list(this.dir);
 			for (const f of files) {
-				const m = /([0-9a-f]{32})\.(txt|z)$/.exec(f);
+				const m = /([0-9a-f]{32,64})\.(txt|z)$/.exec(f);
 				if (m && !keep.has(m[1])) {
 					await a.remove(f);
 					this.known.delete(m[1]);

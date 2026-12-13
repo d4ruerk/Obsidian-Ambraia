@@ -84,25 +84,19 @@ export function riskConfirm(app: App, o: RiskOptions): Promise<{ ok: boolean; ex
 export const KEY_WARNING = () => tx('La chiave principale non viene salvata da nessuna parte fuori dai tuoi dispositivi e non si può recuperare. Se la perdi, i file cifrati nel cloud diventano illeggibili per sempre.');
 
 /**
- * Required acknowledgement under a new master key: returns a getter for its state.
- * The box is unticked every time the key changes, so the user confirms the key actually in use.
+ * Warning notice under a new master key: shows a clear alert without requiring a checkbox.
  */
 export function keyAcknowledgement(parent: HTMLElement) {
 	const box = parent.createDiv('ambraia-key-ack');
 	const warn = box.createDiv('ambraia-key-ack-warn');
 	setIcon(warn.createSpan('ambraia-key-ack-icon'), 'alert-triangle');
-	warn.createSpan({ text: KEY_WARNING() });
-	const l = box.createEl('label', { cls: 'ambraia-risk-check' });
-	const cb = l.createEl('input', { type: 'checkbox' });
-	l.createSpan({ text: tx('Ho salvato la chiave principale in un posto sicuro (es. un gestore di password).') });
+	warn.createSpan({ text: tx('Conserva la chiave principale in un gestore di password. Non viene salvata da nessuna parte fuori dai tuoi dispositivi: se la perdi, i file cifrati nel cloud saranno illeggibili per sempre.') });
 	return {
 		el: box,
 		get ok() {
-			return cb.checked;
+			return true;
 		},
-		reset() {
-			cb.checked = false;
-		},
+		reset() {},
 		flash() {
 			box.addClass('is-required');
 			window.setTimeout(() => box.removeClass('is-required'), 1200);

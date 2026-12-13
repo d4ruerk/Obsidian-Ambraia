@@ -155,8 +155,12 @@ function build(plugin: AmbraiaPlugin, view: EditorView): DecorationSet {
 		const text = view.state.doc.sliceString(from, to);
 		for (const l of findLinks(text, from)) {
 			if (!showsIcon(l)) continue;
-			if (sel.some((r) => r.from <= l.to && r.to >= l.from)) continue; // being edited: raw text is shown
-			const file = mc.getFirstLinkpathDest(l.path, source);
+			if (view.hasFocus && sel.some((r) => r.from <= l.to && r.to >= l.from)) continue; // being edited: raw text is shown
+			let file = mc.getFirstLinkpathDest(l.path, source);
+			if (!file) {
+				const clean = l.path.replace(/\.md$/i, '').trim();
+				file = plugin.app.vault.getMarkdownFiles().find((f) => f.basename === clean || f.path === l.path || f.path === l.path + '.md') ?? null;
+			}
 			if (!file || (file.extension !== 'md' && file.extension !== 'canvas')) continue;
 			if (inSkippedNode(view, l.from + 2)) continue;
 			const icon = getIconFor(plugin, file, false);
@@ -213,4 +217,49 @@ export function linkIconPostProcessor(plugin: AmbraiaPlugin): MarkdownPostProces
 			a.addClass('ambraia-page-link');
 		}
 	};
+}
+
+const EMOJI_PREFIX = /^\s*(\p{Extended_Pictographic}|\p{Emoji_Presentation})/u;
+
+function tagCallout(c: HTMLElement) {
+	if (c.parentElement?.closest('.callout')) {
+		c.addClass('is-nested-callout');
+	}
+	const titleInner = c.querySelector<HTMLElement>('.callout-title-inner');
+	if (titleInner) {
+		const text = titleInner.textContent || '';
+		if (EMOJI_PREFIX.test(text)) {
+			c.addClass('has-emoji-title');
+		}
+	}
+}
+
+export function calloutPostProcessor(): MarkdownPostProcessor {
+	return (el) => {
+		const callouts = el.querySelectorAll<HTMLElement>('.callout');
+		for (const c of Array.from(callouts)) {
+			tagCallout(c);
+		}
+	};
+}
+
+export function calloutLivePreviewExtension(): Extension {
+	return ViewPlugin.fromClass(
+		class {
+			constructor(view: EditorView) {
+				this.check(view);
+			}
+			update(update: ViewUpdate) {
+				if (update.docChanged || update.viewportChanged) {
+					this.check(update.view);
+				}
+			}
+			check(view: EditorView) {
+				window.requestAnimationFrame(() => {
+					const callouts = view.dom.querySelectorAll<HTMLElement>('.callout');
+					for (const c of Array.from(callouts)) tagCallout(c);
+				});
+			}
+		},
+	);
 }

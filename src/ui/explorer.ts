@@ -91,7 +91,9 @@ export class ExplorerDecorator {
 						el = createDiv('ambraia-explorer-icon');
 						el.dataset.icon = icon;
 						renderIcon(this.app, el, icon, f.path);
-						item.selfEl.insertBefore(el, item.innerEl ?? item.selfEl.firstChild);
+						const collapse = item.selfEl.querySelector<HTMLElement>(':scope > .collapse-icon, :scope > .tree-item-icon, :scope > .nav-folder-collapse-indicator');
+						const target = item.innerEl ?? (collapse ? collapse.nextSibling : item.selfEl.firstChild);
+						item.selfEl.insertBefore(el, target);
 					}
 					const hide = s.folderNotes && isFolderNote(this.app, f);
 					item.selfEl.parentElement?.toggleClass('ambraia-folder-note-hidden', hide);

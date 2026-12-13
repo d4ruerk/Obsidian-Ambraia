@@ -87,8 +87,7 @@ function main() {
 	status.setAttribute('aria-live', 'polite');
 	const form = $('form', 'pw');
 	const out = $('article', 'note');
-	const foot = $('footer', 'about', T.about);
-	root.append(status, form, out, foot);
+	root.append(status, form, out);
 
 	const link = location.hash.slice(1);
 	// the key does not stay in the address bar, the history or synced browsing data
@@ -124,6 +123,45 @@ function main() {
 		input.focus();
 	};
 
+	const askProfilePassword = (profiles: Array<{ label: string; password: boolean; canEdit: boolean }>, msg: string) => {
+		status.textContent = '';
+		form.replaceChildren();
+		const label = $('label', '', msg);
+		form.append(label);
+		const pBar = $('div', 'profile-bar');
+		let active = profiles.find((p) => p.password) || profiles[0];
+		const input = $('input');
+		input.type = 'password';
+		input.autocomplete = 'off';
+		input.placeholder = T.pw;
+		input.setAttribute('aria-label', T.pw);
+		for (const p of profiles) {
+			const btn = $('button', 'profile-chip' + (p === active ? ' is-active' : ''), p.label + (p.password ? ' 🔒' : ''));
+			btn.type = 'button';
+			btn.onclick = () => {
+				active = p;
+				pBar.querySelectorAll('.profile-chip').forEach((c) => c.classList.remove('is-active'));
+				btn.classList.add('is-active');
+				if (!p.password) {
+					void go('');
+				} else {
+					input.focus();
+				}
+			};
+			pBar.append(btn);
+		}
+		form.append(pBar);
+		const btn = $('button', '', T.open);
+		btn.type = 'submit';
+		form.append(input, btn);
+		form.onsubmit = (e) => {
+			e.preventDefault();
+			if (input.value) void go(input.value);
+		};
+		form.hidden = false;
+		input.focus();
+	};
+
 	let dirty = false;
 	let retryOnline: (() => void) | null = null;
 	let timer: ReturnType<typeof setTimeout> | null = null;
@@ -144,18 +182,28 @@ function main() {
 		document.title = note.title || T.title;
 		out.replaceChildren();
 		out.append($('h1', 'title', note.title || T.title));
-		const meta: string[] = [];
-		if (note.profile) meta.push(fmt(T.profile, note.profile));
-		if (note.expires) meta.push(fmt(T.expires, new Date(note.expires).toLocaleString(IT ? 'it-IT' : undefined, { dateStyle: 'long', timeStyle: 'short' })));
-		if (note.left != null) meta.push(fmt(T.left, note.left));
-		meta.push(T.reload);
-		out.append($('p', 'meta', meta.join(' ')));
-		if (!password) {
-			const other = $('button', 'link', T.other);
-			other.type = 'button';
-			other.onclick = () => askPassword(T.needPw);
-			out.append(other);
+
+		if (note.profiles && note.profiles.length > 1) {
+			const pBar = $('div', 'profile-bar');
+			const pLabel = $('span', 'profile-label', IT ? 'Profilo:' : 'Profile:');
+			pBar.append(pLabel);
+			for (const p of note.profiles) {
+				const isCurrent = p.label === note.profile;
+				const btn = $('button', 'profile-chip' + (isCurrent ? ' is-active' : ''), p.label + (p.password ? ' 🔒' : ''));
+				btn.type = 'button';
+				btn.onclick = () => {
+					if (isCurrent) return;
+					if (p.password) {
+						askPassword(IT ? `Inserisci la password per “${p.label}”:` : `Enter password for “${p.label}”:`);
+					} else {
+						void go('');
+					}
+				};
+				pBar.append(btn);
+			}
+			out.append(pBar);
 		}
+
 		const body = $('div', 'body');
 		out.append(body);
 		let base = note.md;
@@ -265,8 +313,14 @@ function main() {
 			show(opened, password);
 		} catch (e) {
 			const code: ShareFailure = e instanceof ShareError ? e.code : 'corrupt';
-			if (code === 'password') askPassword(password ? T.fail.password : T.needPw);
-			else {
+			const profiles: Array<{ label: string; password: boolean; canEdit: boolean }> | undefined = (e as any).profiles;
+			if (code === 'password') {
+				if (profiles && profiles.length > 1) {
+					askProfilePassword(profiles, password ? T.fail.password : T.needPw);
+				} else {
+					askPassword(password ? T.fail.password : T.needPw);
+				}
+			} else {
 				status.textContent = T.fail[code] ?? T.fail.corrupt;
 				if (code === 'offline' || code === 'locked') {
 					form.replaceChildren();

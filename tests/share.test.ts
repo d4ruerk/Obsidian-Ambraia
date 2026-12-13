@@ -280,6 +280,8 @@ describe('shared links: live answers', () => {
 
 		const reader = await open(relay, r.url, 'leggi');
 		expect(reader.note).toMatchObject({ profile: 'Lettura', canEdit: false, left: null, expires: day });
+		expect(reader.note.profiles).toHaveLength(2);
+		expect(reader.note.profiles![0]).toEqual({ label: 'Modifica', password: true, canEdit: true });
 		expect(reader.note.md).not.toContain('nota');
 		expect(reader.save).toBeUndefined();
 		expect((await read(relay, r.url, 'leggi')).profile).toBe('Lettura');

@@ -6,7 +6,7 @@ import { isHiddenItem } from '../src/ui/noteMenu';
 import { DEFAULT_SETTINGS } from '../src/settings';
 
 installDomShim();
-const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.0.0', dir: '.obsidian/plugins/ambraia' };
+const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.1.0', dir: '.obsidian/plugins/ambraia' };
 let AmbraiaPlugin: any;
 beforeAll(async () => {
 	AmbraiaPlugin = (await import('../src/main')).default;
@@ -31,8 +31,8 @@ describe('defaults', () => {
 		expect('donateReminder' in DEFAULT_SETTINGS).toBe(false);
 		expect('showProperties' in DEFAULT_SETTINGS).toBe(false);
 	});
-	it('the old "notion" font becomes "standard"', async () => {
-		const { plugin } = await setup((app) => app.vault.adapter.write('.obsidian/plugins/ambraia/data.json', JSON.stringify({ font: 'notion' })));
+	it('any legacy unknown font becomes "standard"', async () => {
+		const { plugin } = await setup((app) => app.vault.adapter.write('.obsidian/plugins/ambraia/data.json', JSON.stringify({ font: 'legacy-custom' })));
 		expect(plugin.settings.font).toBe('standard');
 		expect(document.body.classList.contains('ambraia-font-standard')).toBe(true);
 		expect(document.body.classList.contains('ambraia-hide-props')).toBe(true);

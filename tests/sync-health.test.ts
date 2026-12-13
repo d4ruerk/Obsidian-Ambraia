@@ -9,7 +9,7 @@ import { PCloud } from '../src/sync/providers/pcloud';
 import { emptyState, HttpError } from '../src/sync/types';
 
 installDomShim();
-const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.0.0', dir: '.obsidian/plugins/ambraia' };
+const manifest = { id: 'ambraia', name: 'Ambraia', version: '1.1.0', dir: '.obsidian/plugins/ambraia' };
 let AmbraiaPlugin: any;
 beforeAll(async () => {
 	AmbraiaPlugin = (await import('../src/main')).default;
@@ -514,12 +514,11 @@ describe('chaos: random upstream failures never lose or corrupt data', () => {
 			await connect(B, 'Ambraia/Test', 'gdrive');
 			await cycle(A, B);
 			if (seed % 4 === 0) {
-				A.plugin.settings.syncKdf = 'pbkdf2';
-				await A.mgr.setupEncryption({ password: 'chiave principale del caos 1', alg: 'aes-gcm', names: true, kdf: 'pbkdf2' });
+				await A.mgr.setupProtected('chiave principale del caos 1');
 				await cycle(B);
 				await B.mgr.unlock('chiave principale del caos 1', true);
 				await cycle(A, B);
-				expect(A.mgr.t.encrypt && B.mgr.t.encrypt).toBe(true);
+				expect(A.mgr.t.protected && B.mgr.t.protected).toBe(true);
 			}
 			const pick = <T,>(a: T[]) => a[Math.floor(rand() * a.length)];
 			const faults: (() => Error)[] = [
@@ -568,12 +567,12 @@ describe('chaos: random upstream failures never lose or corrupt data', () => {
 			expect(A.mgr.quota).toBeNull();
 			expect(B.mgr.quota).toBeNull();
 			expect(files(A)).toEqual(files(B));
-			if (!A.mgr.t.encrypt) {
+			if (!A.mgr.t.protected) {
 				const snap = await drive.snapshot();
 				expect(Object.fromEntries(Object.entries(snap).sort())).toEqual(files(A));
 			} else {
-				const live = [...drive.files.values()].filter((f) => !f.isFolder && !f.root && !drive.isTrashed(f.id) && drive.inVault(f));
-				expect(live.length).toBe(Object.keys(files(A)).length + 1); // + key file
+				const liveNodes = Object.values(A.mgr.state.vfs!.nodes).filter((n) => !n.deleted && n.kind === 'file');
+				expect(liveNodes.length).toBe(Object.keys(files(A)).length);
 			}
 			// one version only: never a "(conflitto …)" copy, every line comes from something a device wrote
 			const allLines = new Set([...written.values()].flatMap((set) => [...set]).flatMap((t) => t.split('\n')));
@@ -626,7 +625,8 @@ describe('broken or changed upstream APIs never look like deleted files', () => 
 			return api;
 		};
 		(A.mgr as any).inner = null;
-		(A.mgr as any).secure = null;
+		(A.mgr as any).plainRemote = null;
+		(A.mgr as any).vfsRemote = null;
 		await cycle(A);
 		expect(A.mgr.status).toBe('paused');
 		expect(Object.keys(files(A)).length).toBe(4);
@@ -646,7 +646,8 @@ describe('broken or changed upstream APIs never look like deleted files', () => 
 			return api;
 		};
 		(A.mgr as any).inner = null;
-		(A.mgr as any).secure = null;
+		(A.mgr as any).plainRemote = null;
+		(A.mgr as any).vfsRemote = null;
 		for (let i = 0; i < 4; i++) await cycle(A);
 		expect(A.mgr.status).toBe('error');
 		expect(A.mgr.problem?.kind).toBe('unexpected');

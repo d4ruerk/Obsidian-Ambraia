@@ -2,15 +2,54 @@ import { ensureStateDir } from '../storage';
 import { App, Notice, Platform, requestUrl, TAbstractFile, TFolder } from 'obsidian';
 import type AmbraiaPlugin from '../main';
 import { SyncEngine, NetworkError, AuthError, RootMissingError, MassDeleteError, LimitError, LocalSpaceError, QuotaError } from './engine';
+import { VfsSyncEngine } from './vfsEngine';
 import { formatBytes } from './health';
 import { cleanPath, HttpFn, redact } from './http';
 import { Credentials, makeRemote, ProviderId, providerMeta, Remote } from './providers';
 import { ObsidianLocal } from './obsidianLocal';
 import { emptyReport, emptyState, migrateState, Space, SyncReport, SyncState } from './types';
-import { EncryptionStateError, readKeyfile, SecureRemote, writeKeyfile } from './secureRemote';
-import { b64, Cipher, KEYFILE, createKeyfile, Keyfile, keyMatches, rewrapKeyfile, subKey, unb64, unlockKeyfile } from './crypto';
-import { DeviceCert, DeviceCommand, DeviceRegistry, deviceId, deviceName, devicesFolder, emptyTrust, isControlPath, legacyDevicesFolder, moveLegacyRegistry, pairFolder, issueCert, PairingOffer, PairPayload, payloadKey, platformName, RegistryKeys, TrustState } from './devices';
-import { newSignKeys, SignKeys } from './crypto';
+import {
+	EncryptionStateError,
+	PlainGuardRemote,
+	readAnyKeyfile,
+	readKeyfileLegacy,
+	readKeyfileV2,
+	VfsRemoteStorage,
+	writeKeyfileV2,
+} from './secureRemote';
+import {
+	b64,
+	createVaultKeyfileV2,
+	decNameLegacyV1,
+	decryptLegacyV1,
+	deriveCircleKey,
+	deriveDeviceTag,
+	derivePairCheckKey,
+	KEYFILE_V1,
+	KEYFILE_V2,
+	KeyfileV2,
+	rewrapVaultKeyfileV2,
+	sha256Hex,
+	unb64,
+	unlockKeyfileLegacy,
+	unlockVaultKeyfileV2,
+} from './crypto';
+import { emptyVfsState, newNodeId, normalizeVfsPath, VfsNode, VfsSnapshot } from './vfs';
+import {
+	DeviceCommand,
+	DeviceIntro,
+	DeviceRegistry,
+	deviceId,
+	deviceName,
+	devicesFolder,
+	emptyTrust,
+	isControlPath,
+	legacyDevicesFolder,
+	moveLegacyRegistry,
+	platformName,
+	RegistryKeys,
+	TrustState,
+} from './devices';
 import { LogModal, MassDeleteModal } from './modals';
 import type { SyncHub } from './hub';
 import type { SyncTarget } from '../settings';
@@ -20,30 +59,24 @@ export { LogModal };
 
 export type SyncStatus = 'off' | 'idle' | 'syncing' | 'offline' | 'error' | 'auth' | 'paused' | 'locked' | 'full';
 
-/** Something wrong on the service side, shown in the settings card until it is solved. */
 export interface Problem {
 	kind: 'quota' | 'outage' | 'limit' | 'unexpected' | 'files' | 'local-space' | 'root';
 	msg: string;
 	since: number;
-	/** The user has already been told. */
 	notified?: boolean;
 }
 
 const HEALTH = 'ambraia-sync-health';
 const MIN = 60_000;
 const HOUR = 60 * MIN;
-/** How often a full cloud is checked again for free space. */
 export const QUOTA_RECHECK = 30 * MIN;
-/** A service that keeps failing for this long while the device is online gets reported. */
 export const OUTAGE_AFTER = 10 * MIN;
 
 const SECRET_CREDS = 'ambraia-sync';
 const LEGACY_CREDS = ['ambraia-google-drive'];
 const SECRET_KEY = 'ambraia-sync-key';
 const LOCAL_BASE = 'ambraia-sync-local-base';
-/** Left by versions that moved account access with a code + PIN: removed when found. */
 export const HANDOFF_FILE = 'link.ambraia';
-/** How often a device refreshes its entry in the device list and looks for commands. */
 const BEAT_EVERY = 10 * MIN;
 
 export const obsidianHttp: HttpFn = async (req) => {
@@ -84,15 +117,6 @@ export interface LogEntry {
 	msg: string;
 }
 
-/** Encryption that will be set up on the cloud folder. */
-export interface EncryptionChoice {
-	password: string;
-	alg: Keyfile['alg'];
-	names: boolean;
-	kdf: 'argon2id' | 'pbkdf2';
-}
-
-/** Optional callbacks of a reformat: stage messages and the moment the new setting is saved. */
 export interface ReformatHooks {
 	onProgress?: (msg: string) => void;
 	onCommitted?: () => void;
@@ -119,15 +143,16 @@ export class SyncManager {
 	started = false;
 	private creds: Credentials | null = null;
 	private inner: Remote | null = null;
-	private secure: SecureRemote | null = null;
-	/** Unlocked data key (memory only unless "remember" is on). */
+	private vfsRemote: VfsRemoteStorage | null = null;
+	private plainRemote: PlainGuardRemote | null = null;
+	private keyfileCache: KeyfileV2 | null = null;
+	/** Unlocked data key (RAM only unless target.remember is true and secretStorage is available). */
 	private dek: Uint8Array | null = null;
+	/** RAM-only fallback when OS secretStorage is unavailable (never written to localStorage). */
+	private memSecrets = new Map<string, string>();
 	private pendingMassDelete = false;
 	private unlockShown = false;
-	// ---- health of the service
-	/** Cloud full: uploads are held back (downloads go on) until space is back. */
 	quota: { since: number; reason: string } | null = null;
-	/** Next cycle tries uploads again to find out whether space is back (no space API). */
 	private quotaProbe = false;
 	private quotaCheckAt = 0;
 	space: Space | null = null;
@@ -137,6 +162,8 @@ export class SyncManager {
 	private plannedBytes = 0;
 	problem: Problem | null = null;
 	lastOk = 0;
+	upgradeProgress = '';
+	private upgradingBg: Promise<void> | null = null;
 	private failSince = 0;
 	private failCount = 0;
 	private errStreak = 0;
@@ -146,7 +173,6 @@ export class SyncManager {
 		private app: App,
 		private plugin: AmbraiaPlugin,
 		readonly hub: SyncHub,
-		/** The service this manager syncs with (same object as in settings.syncTargets). */
 		public t: SyncTarget,
 	) {
 		this.state = emptyState(this.stateKey);
@@ -160,12 +186,10 @@ export class SyncManager {
 		return this.plugin.settings;
 	}
 
-	/** Shared view of the local vault. */
 	private get local(): ObsidianLocal {
 		return this.hub.local;
 	}
 
-	/** The first service keeps the storage names of the single-service versions. */
 	private sfx(name: string) {
 		return this.t.id === 'main' ? name : `${name}-${this.t.id}`;
 	}
@@ -178,13 +202,11 @@ export class SyncManager {
 		return providerMeta(this.provider).name;
 	}
 
-	/** "Google Drive · Ambraia/Vault": tells services of the same kind apart. */
 	get label() {
 		const same = this.hub.managers.filter((m) => m.provider === this.provider).length > 1;
 		return same ? `${this.providerName} · ${this.folder}` : this.providerName;
 	}
 
-	/** Cloud directory used for this vault. */
 	get folder() {
 		return cleanPath(this.t.folder) || defaultFolder(this.app.vault.getName());
 	}
@@ -193,7 +215,6 @@ export class SyncManager {
 		return this.provider === 'mega' || this.provider === 'proton';
 	}
 
-	/** MEGA / Proton Drive: local folder of the desktop app (stored per device). */
 	get localBase(): string {
 		try {
 			return String(this.app.loadLocalStorage(this.sfx(LOCAL_BASE)) ?? '');
@@ -205,17 +226,16 @@ export class SyncManager {
 	setLocalBase(p: string) {
 		this.app.saveLocalStorage(this.sfx(LOCAL_BASE), p || null);
 		this.inner = null;
-		this.secure = null;
+		this.vfsRemote = null;
+		this.plainRemote = null;
 	}
 
-	/** Identifies the remote the saved state belongs to (legacy Drive states used the bare folder). */
 	get stateKey() {
 		const p = this.provider;
 		if (p === 'gdrive' && this.t.id === 'main') return this.folder;
 		return `${p}:${this.isFolderProvider ? this.localBase + '|' : ''}${this.folder}`;
 	}
 
-	/** In the state folder (survives plugin updates); read from the plugin folder as a fallback. */
 	private get statePath() {
 		return `${this.plugin.stateDir}/${this.sfx('sync-state')}.json`;
 	}
@@ -242,18 +262,60 @@ export class SyncManager {
 		if (this.log.length > 300) this.log.splice(0, this.log.length - 300);
 	}
 
-	// ------------------------------------------------------------ credentials (OS secret storage only)
+	// ------------------------------------------------------------ hardened secret storage (OS keychain or RAM only)
 
 	private secret(id: string): string | null {
 		try {
-			return this.app.secretStorage.getSecret(id) || null;
+			const s = this.app.secretStorage?.getSecret?.(id);
+			if (s) return s;
 		} catch {
-			return null;
+			/* ignore */
 		}
+		return this.memSecrets.get(id) ?? null;
 	}
 
 	private setSecret(id: string, v: string) {
-		this.app.secretStorage.setSecret(id, v);
+		if (v) this.memSecrets.set(id, v);
+		else this.memSecrets.delete(id);
+		try {
+			this.app.secretStorage?.setSecret?.(id, v);
+		} catch {
+			/* keychain unavailable: secret remains in RAM only */
+		}
+	}
+
+	/** Migrates any legacy plaintext secrets out of localStorage and purges them permanently. */
+	cleanupLegacyLocalSecrets() {
+		const ls = this.app as unknown as { loadLocalStorage?: (k: string) => unknown; saveLocalStorage?: (k: string, v: unknown) => void };
+		if (typeof ls.loadLocalStorage !== 'function' || typeof ls.saveLocalStorage !== 'function') return;
+		const keys = [
+			this.sfx(SECRET_CREDS),
+			this.sfx(SECRET_KEY),
+			this.sfx('ambraia-circle'),
+			this.sfx('ambraia-circle-trust'),
+			this.sfx('ambraia-circle-cert'),
+			this.sfx('ambraia-circle-owner'),
+			this.sfx('ambraia-circle-intro'),
+			...LEGACY_CREDS,
+			'ambraia-device-sign',
+		];
+		for (const k of keys) {
+			try {
+				const old = ls.loadLocalStorage(k);
+				if (typeof old === 'string' && old) {
+					if (!this.secret(k) && k !== 'ambraia-device-sign' && k !== this.sfx('ambraia-circle-cert')) {
+						try {
+							this.app.secretStorage?.setSecret?.(k, old);
+						} catch {
+							this.memSecrets.set(k, old);
+						}
+					}
+					ls.saveLocalStorage(k, null);
+				}
+			} catch {
+				/* ignore */
+			}
+		}
 	}
 
 	loadCredentials(): Credentials | null {
@@ -281,7 +343,8 @@ export class SyncManager {
 		this.setSecret(this.sfx(SECRET_CREDS), c ? JSON.stringify(c) : '');
 		this.creds = c;
 		this.inner = null;
-		this.secure = null;
+		this.vfsRemote = null;
+		this.plainRemote = null;
 		if (c && this.t.provider !== c.provider) {
 			this.t.provider = c.provider;
 			await this.plugin.saveSettings();
@@ -317,7 +380,6 @@ export class SyncManager {
 		return this.inner;
 	}
 
-	/** Checks credentials (and folder) without changing anything. Returns the account label. */
 	async test(c: Credentials): Promise<string> {
 		const r = this.remoteFor(c);
 		await r.findRoot();
@@ -330,29 +392,33 @@ export class SyncManager {
 
 	// ------------------------------------------------------------ data key
 
-	private cachedKey(kid: string): Uint8Array | null {
-		if (this.dek) return this.dek;
+	private cachedKey(kid: string, vaultId: string): Uint8Array | null {
+		if (this.dek && this.t.vaultId === vaultId) return this.dek;
 		const raw = this.secret(this.sfx(SECRET_KEY));
 		if (!raw) return null;
 		try {
-			const o = JSON.parse(raw) as { kid: string; k: string };
-			return o.kid === kid ? unb64(o.k) : null;
+			const o = JSON.parse(raw) as { kid: string; vaultId?: string; k: string };
+			if (o.kid !== kid) return null;
+			if (o.vaultId && o.vaultId !== vaultId) return null;
+			return unb64(o.k);
 		} catch {
 			return null;
 		}
 	}
 
-	private keepKey(kid: string, dek: Uint8Array) {
-		this.dek = dek;
+	keepKey(kid: string, vaultId: string, dek: Uint8Array) {
+		this.dek = new Uint8Array(dek);
 		try {
-			this.setSecret(this.sfx(SECRET_KEY), this.t.remember ? JSON.stringify({ kid, k: b64(dek) }) : '');
+			this.setSecret(this.sfx(SECRET_KEY), this.t.remember ? JSON.stringify({ kid, vaultId, k: b64(dek) }) : '');
 		} catch {
 			/* memory only */
 		}
 	}
 
 	forgetKey() {
+		if (this.dek) this.dek.fill(0);
 		this.dek = null;
+		this.keyfileCache = null;
 		try {
 			this.setSecret(this.sfx(SECRET_KEY), '');
 		} catch {
@@ -364,46 +430,87 @@ export class SyncManager {
 		return !!this.dek;
 	}
 
-	/**
-	 * Inspects the cloud folder: plain or encrypted, and whether this device has the key.
-	 * Returns false when sync has to wait for the master key.
-	 */
+	/** Used by pairLink.ts to obtain the cached/remote KeyfileV2 and pairCheckKey. */
+	async getPairingCrypto(): Promise<{ keyfile: KeyfileV2; pairCheckKey: Uint8Array } | null> {
+		if (!this.t.protected) return null;
+		if (!this.dek) await this.prepare().catch(() => false);
+		if (!this.dek) return null;
+		let kf = this.keyfileCache;
+		if (!kf) {
+			const inner = this.getInner();
+			const root = await inner.findRoot();
+			kf = root ? (await readKeyfileV2(inner, root.id))?.keyfile ?? null : null;
+			this.keyfileCache = kf;
+		}
+		if (!kf) return null;
+		return { keyfile: kf, pairCheckKey: await derivePairCheckKey(this.dek, kf.vaultId) };
+	}
+
 	private async prepare(): Promise<boolean> {
 		const inner = this.getInner();
 		const root = await inner.findRoot();
-		const kf = root ? await readKeyfile(inner, root.id) : null;
-		if (!kf) {
-			if (this.t.encrypt) throw new EncryptionStateError('keyfile-missing');
-			if (this.state.keyKid) this.resetStateMemory();
-			this.secure = new SecureRemote(inner, null);
-			if (root) this.secure.bind(root.id, null);
+		const anyKf = root ? await readAnyKeyfile(inner, root.id) : null;
+
+		if (!anyKf) {
+			if (this.t.protectedLocked) {
+				this.dek = null;
+				this.vfsRemote = null;
+				this.stop('error');
+				throw new EncryptionStateError('keyfile-missing-tamper');
+			}
+			if (this.t.protected) {
+				this.dek = null;
+				this.setLocked();
+				throw new EncryptionStateError('keyfile-missing');
+			}
+			this.vfsRemote = null;
+			this.plainRemote = new PlainGuardRemote(inner);
 			return true;
 		}
-		if (!this.t.encrypt) {
-			// another device turned encryption on
-			this.t.encrypt = true;
-			await this.plugin.saveSettings();
-			this.addLog('info', tx('La cartella nel cloud è cifrata: serve la chiave principale.'));
+
+		// Legacy v1 vault detected: lock until unlocked & auto-upgraded to v2
+		if (anyKf.version === 1) {
+			if (!this.t.protected || !this.t.protectedLocked) {
+				this.t.protected = true;
+				this.t.protectedLocked = true;
+				await this.plugin.saveSettings();
+			}
+			this.dek = null;
+			this.setLocked();
+			return false;
 		}
-		let dek = this.cachedKey(kf.keyfile.kid);
-		if (dek && !(await keyMatches(kf.keyfile, dek))) dek = null;
+
+		const kf = anyKf.keyfile;
+		this.keyfileCache = kf;
+		if (!this.t.protected || !this.t.protectedLocked || this.t.vaultId !== kf.vaultId) {
+			this.t.protected = true;
+			this.t.protectedLocked = true;
+			this.t.vaultId = kf.vaultId;
+			await this.plugin.saveSettings();
+			this.addLog('info', tx('La cartella nel cloud ha la Protezione Completa attiva: serve la chiave principale.'));
+		}
+
+		const dek = this.cachedKey(kf.kid, kf.vaultId);
 		if (!dek) {
 			this.dek = null;
 			this.setLocked();
 			return false;
 		}
 		this.dek = dek;
-		if (this.state.keyKid !== kf.keyfile.kid) {
-			// different key = different remote files: start a fresh, non-destructive comparison
+		if (this.state.keyKid !== kf.kid || !this.state.vfs || this.state.vfs.vaultId !== kf.vaultId) {
 			this.resetStateMemory();
-			this.state.keyKid = kf.keyfile.kid;
+			this.state.keyKid = kf.kid;
+			this.state.vfs = emptyVfsState(kf.vaultId);
 		}
-		this.secure = new SecureRemote(inner, new Cipher(dek, kf.keyfile.alg, kf.keyfile.names), kf.file.rev);
-		this.secure.bind(root!.id, kf.file.id);
+		this.plainRemote = null;
+		this.vfsRemote = new VfsRemoteStorage(inner, dek, kf, this.t.protectedLocked, anyKf.file.rev);
+		this.vfsRemote.rootId = root!.id;
 		return true;
 	}
 
 	private setLocked() {
+		this.plainRemote = null;
+		this.vfsRemote = null;
 		this.stop('locked');
 		if (!this.unlockShown) {
 			this.unlockShown = true;
@@ -415,32 +522,149 @@ export class SyncManager {
 		this.hub.openUnlock(this);
 	}
 
-	/** Reads the key file and checks the master key without changing anything. */
 	async verifyKey(password: string): Promise<Uint8Array> {
 		const inner = this.getInner();
 		const root = await inner.findRoot();
-		const kf = root ? await readKeyfile(inner, root.id) : null;
-		if (!kf) throw new EncryptionStateError('keyfile-missing');
-		return unlockKeyfile(kf.keyfile, password);
+		const anyKf = root ? await readAnyKeyfile(inner, root.id) : null;
+		if (!anyKf) throw new EncryptionStateError(this.t.protectedLocked ? 'keyfile-missing-tamper' : 'keyfile-missing');
+		if (anyKf.version === 1) return unlockKeyfileLegacy(anyKf.keyfile, password);
+		return unlockVaultKeyfileV2(anyKf.keyfile, password);
 	}
 
-	/** Unlocks with the master key; throws WrongKeyError. */
 	async unlock(password: string, remember: boolean) {
 		const inner = this.getInner();
 		const root = await inner.findRoot();
-		const kf = root ? await readKeyfile(inner, root.id) : null;
-		if (!kf) throw new EncryptionStateError('keyfile-missing');
-		const dek = await unlockKeyfile(kf.keyfile, password);
+		const anyKf = root ? await readAnyKeyfile(inner, root.id) : null;
+		if (!anyKf || !root) throw new EncryptionStateError(this.t.protectedLocked ? 'keyfile-missing-tamper' : 'keyfile-missing');
+
+		if (anyKf.version === 1) {
+			const v1Dek = await unlockKeyfileLegacy(anyKf.keyfile, password);
+			await this.migrateLegacyV1ToV2(inner, root.id, anyKf.file, anyKf.keyfile, v1Dek, password, remember);
+			return;
+		}
+
+		const dek = await unlockVaultKeyfileV2(anyKf.keyfile, password);
 		this.t.remember = remember;
-		this.t.encrypt = true;
+		this.t.protected = true;
+		this.t.protectedLocked = true;
+		this.t.vaultId = anyKf.keyfile.vaultId;
 		await this.plugin.saveSettings();
-		this.keepKey(kf.keyfile.kid, dek);
-		this.secure = null;
+		this.keyfileCache = anyKf.keyfile;
+		this.keepKey(anyKf.keyfile.kid, anyKf.keyfile.vaultId, dek);
+		this.plainRemote = null;
+		this.vfsRemote = null;
 		this.unlockShown = false;
 		if (this.t.enabled) this.start();
 	}
 
-	/** Vault folders already on this account (next to the configured one). */
+	/** Silent one-way upgrade from legacy v1.1.0 encrypted folder to v2 VFS protected vault. */
+	private async migrateLegacyV1ToV2(
+		inner: Remote,
+		rootId: string,
+		v1File: import('./types').RemoteFile,
+		v1Kf: import('./crypto').KeyfileV1,
+		v1Dek: Uint8Array,
+		password: string,
+		remember: boolean,
+	) {
+		const all = await inner.listAll(rootId);
+		const folders = new Map<string, string>();
+		for (const f of all) {
+			if (!f.isFolder) continue;
+			const name = v1Kf.names ? await decNameLegacyV1(v1Dek, f.name) : f.name;
+			if (name !== null) folders.set(f.id, name);
+		}
+		const resolvePath = (f: import('./types').RemoteFile): string | null => {
+			const segs: string[] = [];
+			let cur: import('./types').RemoteFile | undefined = f;
+			let guard = 0;
+			while (cur && cur.parentId && cur.parentId !== rootId && guard++ < 64) {
+				const pname = folders.get(cur.parentId);
+				if (!pname) return null;
+				segs.unshift(pname);
+				cur = all.find((x) => x.id === cur!.parentId);
+			}
+			const ownName = v1Kf.names ? null : f.name;
+			return ownName ? [...segs, ownName].join('/') : null;
+		};
+
+		const { keyfile, dek } = await createVaultKeyfileV2(password);
+		const kfFile = await writeKeyfileV2(inner, rootId, keyfile, null);
+		const vfsRemote = new VfsRemoteStorage(inner, dek, keyfile, true, kfFile.rev);
+		vfsRemote.rootId = rootId;
+		const vfs = emptyVfsState(keyfile.vaultId);
+		const me = deviceId(this.app);
+
+		for (const f of all) {
+			if (f.isFolder || f.id === v1File.id || f.name === KEYFILE_V1 || f.name === KEYFILE_V2) continue;
+			let path = v1Kf.names ? await decNameLegacyV1(v1Dek, f.name) : f.name;
+			if (path && f.parentId && f.parentId !== rootId) {
+				const prefix = resolvePath({ ...f, name: path });
+				if (prefix) path = prefix;
+			}
+			if (!path) continue;
+			try {
+				const encData = await inner.download(f.id);
+				const plain = await decryptLegacyV1(v1Dek, encData);
+				const sha = await sha256Hex(plain);
+				const norm = normalizeVfsPath(path);
+				const nodeId = newNodeId();
+				const mtime = Date.parse(f.modifiedTime ?? '') || Date.now();
+				const up = await vfsRemote.uploadBlob({ nodeId, path: norm, mtime, sha256: sha, parentBlob: null }, plain);
+				vfs.clock += 1;
+				vfs.nodes[nodeId] = {
+					nodeId,
+					kind: 'file',
+					path: norm,
+					deleted: false,
+					blobId: up.objectId,
+					bucket: up.bucket,
+					contentSha256: sha,
+					size: plain.byteLength,
+					mtime,
+					clock: vfs.clock,
+					writer: me,
+					updatedAt: Date.now(),
+					pathClock: vfs.clock,
+					pathWriter: me,
+					contentClock: vfs.clock,
+					contentWriter: me,
+				};
+			} catch {
+				/* skip unreadable legacy entry */
+			}
+		}
+
+		const snap: VfsSnapshot = {
+			v: 2,
+			snapId: vfs.vaultId.slice(0, 32),
+			createdAt: Date.now(),
+			maxClock: vfs.clock,
+			nodes: vfs.nodes,
+			incorporatedDeltas: [],
+		};
+		await vfsRemote.writeSnapshot(snap);
+		vfs.seenSnapId = snap.snapId;
+
+		this.t.remember = remember;
+		this.t.protected = true;
+		this.t.protectedLocked = true;
+		this.t.vaultId = keyfile.vaultId;
+		await this.plugin.saveSettings();
+		this.keyfileCache = keyfile;
+		this.keepKey(keyfile.kid, keyfile.vaultId, dek);
+		this.resetStateMemory();
+		this.state.keyKid = keyfile.kid;
+		this.state.vfs = vfs;
+		await this.saveStateNow();
+		this.plainRemote = null;
+		this.vfsRemote = vfsRemote;
+		this.unlockShown = false;
+
+		await (inner.permanentDelete ? inner.permanentDelete(v1File.id) : inner.trash(v1File.id)).catch(() => undefined);
+		if (this.t.enabled) this.start();
+	}
+
 	async vaultFolders(): Promise<string[]> {
 		try {
 			return ((await this.getInner().vaultFolders?.()) ?? []).filter((f) => !isControlPath(f));
@@ -449,7 +673,6 @@ export class SyncManager {
 		}
 	}
 
-	/** Folders that the other devices of the chain use on this provider, with their names. */
 	async chainFolders(provider: string): Promise<Map<string, string[]>> {
 		const out = new Map<string, string[]>();
 		const me = deviceId(this.app);
@@ -467,23 +690,24 @@ export class SyncManager {
 					}
 				}
 			} catch {
-				/* offline: no suggestion from this service */
+				/* offline */
 			}
 		}
 		return out;
 	}
 
-	/** Reads the key file of the configured folder (null = plain / empty). */
-	async inspectRemote(): Promise<{ keyfile: Keyfile | null; hasFiles: boolean }> {
+	async inspectRemote(): Promise<{ keyfile: KeyfileV2 | null; legacy: boolean; hasFiles: boolean }> {
 		const inner = this.getInner();
 		const root = await inner.findRoot();
-		if (!root) return { keyfile: null, hasFiles: false };
-		const kf = await readKeyfile(inner, root.id);
+		if (!root) return { keyfile: null, legacy: false, hasFiles: false };
+		const anyKf = await readAnyKeyfile(inner, root.id);
 		const all = await inner.listAll(root.id);
-		return { keyfile: kf?.keyfile ?? null, hasFiles: all.some((f) => !(f.parentId === root.id && f.name === KEYFILE)) };
+		const hasFiles = all.some((f) => !(f.parentId === root.id && (f.name === KEYFILE_V2 || f.name === KEYFILE_V1)));
+		if (!anyKf) return { keyfile: null, legacy: false, hasFiles };
+		if (anyKf.version === 1) return { keyfile: null, legacy: true, hasFiles };
+		return { keyfile: anyKf.keyfile, legacy: false, hasFiles };
 	}
 
-	/** Waits for the running cycle and keeps new ones from starting while fn runs. */
 	private async exclusive<T>(fn: () => Promise<T>): Promise<T> {
 		this.blocked = true;
 		try {
@@ -495,16 +719,18 @@ export class SyncManager {
 	}
 
 	/**
-	 * Rewrites the cloud folder with a new encryption setting (or plain when null).
-	 * Order matters for safety: everything is synced first, the state is reset before anything
-	 * is removed, the new key file is written before old files go to the cloud trash.
-	 * @param presync false only when the old data cannot be read anymore (forgotten key).
+	 * Irreversible one-way migration from unencrypted (or empty) remote folder to
+	 * Protected Mode v2 (`ABX2` random blobs + VFS + `.ambraia-vault.json`).
+	 * Refuses any downgrade path.
 	 */
-	async reformat(target: EncryptionChoice | null, presync = true, hooks: ReformatHooks = {}) {
+	async upgradeToProtected(password: string, hooks: ReformatHooks = {}) {
+		if (this.t.protected && this.t.protectedLocked) {
+			throw new Error(tx('La protezione completa è già attiva e permanente per questo servizio.'));
+		}
 		try {
-			await this.doReformat(target, presync, hooks);
+			await this.doUpgradeToProtected(password, hooks);
 		} catch (e) {
-			this.secure = null;
+			this.vfsRemote = null;
 			this.setStatus('error', redact(String((e as Error)?.message ?? e)));
 			throw e;
 		} finally {
@@ -512,7 +738,18 @@ export class SyncManager {
 		}
 	}
 
-	private async doReformat(target: EncryptionChoice | null, presync: boolean, hooks: ReformatHooks) {
+	/** Kept strictly to reject any legacy call attempting to downgrade encryption to null. */
+	async reformat(target: { password: string } | null, _presync = true, hooks: ReformatHooks = {}) {
+		if (!target) {
+			throw new Error('Irreversible protection: disabling encryption is permanently prohibited');
+		}
+		return this.upgradeToProtected(target.password, hooks);
+	}
+
+	private async doUpgradeToProtected(password: string, hooks: ReformatHooks) {
+		if (!this.connected || !this.folder) {
+			throw new Error(tx('Configura prima la cartella di sincronizzazione nelle impostazioni.'));
+		}
 		const stage = (msg: string) => {
 			this.statusDetail = msg;
 			hooks.onProgress?.(msg);
@@ -520,67 +757,281 @@ export class SyncManager {
 		};
 		await this.exclusive(async () => {
 			this.stop('syncing');
-			stage(tx('Riorganizzo i file nel cloud…'));
 			const inner = this.getInner();
-			if (presync) {
-				stage(tx('Sincronizzo le ultime modifiche prima di cambiare la cifratura…'));
-				if (!this.secure && !(await this.prepare())) throw new Error(tx('Sblocca prima la cifratura con la chiave principale.'));
-				const report = await this.hub.serial(() => this.engine('block').run(new Set(this.dirty), true));
+			const root = (await inner.findRoot()) ?? (await inner.createRoot());
+			const existingKf = await readAnyKeyfile(inner, root.id).catch(() => null);
+			if (existingKf) throw new Error(tx('Questa cartella è già cifrata: usa la sua chiave principale.'));
+
+			const preItems = await inner.listAll(root.id);
+			if (preItems.length > 0 && !this.t.protected) {
+				stage(tx('Sincronizzo le ultime modifiche prima di attivare la protezione…'));
+				this.plainRemote = new PlainGuardRemote(inner);
+				const report = await this.plainEngine('block').run(new Set(this.dirty), true);
 				this.dirty.clear();
 				if (report.errors.length || report.heldBack.length) {
 					for (const p of report.retry) this.dirty.add(p);
-					throw new Error(tx('Alcuni file non sono stati sincronizzati: riprova prima di cambiare la cifratura.'));
+					throw new Error(tx('Alcuni file non sono stati sincronizzati: riprova prima di attivare la protezione.'));
 				}
 			}
+
 			stage(tx('Controllo lo spazio disponibile nel cloud…'));
 			await this.ensureRoomForEverything();
-			const root = (await inner.findRoot()) ?? (await inner.createRoot());
-			const old = await readKeyfile(inner, root.id).catch(() => null);
+
+			stage(tx('Genero la chiave di cifratura (Argon2id usa 64 MB di memoria: può richiedere qualche secondo)…'));
+			const { keyfile, dek } = await createVaultKeyfileV2(password);
+			stage(tx('Salvo il file della chiave nel cloud…'));
+			const kfFile = await writeKeyfileV2(inner, root.id, keyfile, null);
+
+			const vfsRemote = new VfsRemoteStorage(inner, dek, keyfile, true, kfFile.rev);
+			vfsRemote.rootId = root.id;
+			const vfs = emptyVfsState(keyfile.vaultId);
+			const me = deviceId(this.app);
+
+			const localEntries = (await this.local.list()).filter((e) => !this.local.isIgnored(e.path));
+			const newBase: Record<string, import('./types').BaseEntry> = {};
+			for (const e of localEntries) {
+				const norm = normalizeVfsPath(e.path);
+				if (!norm || !e.isFolder) continue;
+				const nodeId = newNodeId();
+				vfs.clock += 1;
+				vfs.nodes[nodeId] = {
+					nodeId,
+					kind: 'folder',
+					path: norm,
+					deleted: false,
+					mtime: e.mtime || Date.now(),
+					clock: vfs.clock,
+					writer: me,
+					updatedAt: Date.now(),
+					pathClock: vfs.clock,
+					pathWriter: me,
+					contentClock: vfs.clock,
+					contentWriter: me,
+				};
+				newBase[norm] = { id: nodeId, nodeId, isFolder: true };
+			}
+
+			const maxBytes = this.settings.maxFileSizeMB * 1024 * 1024;
+			const filesOnly = localEntries.filter((e) => !e.isFolder && e.size <= maxBytes && normalizeVfsPath(e.path));
+			let done = 0;
+			stage(tx('Carico i file protetti sul cloud: {0} di {1}…', 0, filesOnly.length));
+
+			const runPool = async <T>(items: T[], concurrency: number, fn: (item: T) => Promise<void>) => {
+				let idx = 0;
+				const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+					while (idx < items.length) {
+						const cur = items[idx++];
+						await fn(cur);
+					}
+				});
+				await Promise.all(workers);
+			};
+
+			await runPool(filesOnly, 6, async (e) => {
+				const norm = normalizeVfsPath(e.path);
+				const data = await this.local.read(e.path);
+				const sha = await sha256Hex(data);
+				const nodeId = newNodeId();
+				const up = await vfsRemote.uploadBlob({ nodeId, path: norm, mtime: e.mtime, sha256: sha, parentBlob: null }, data);
+				vfs.clock += 1;
+				vfs.nodes[nodeId] = {
+					nodeId,
+					kind: 'file',
+					path: norm,
+					deleted: false,
+					blobId: up.objectId,
+					bucket: up.bucket,
+					contentSha256: sha,
+					size: data.byteLength,
+					mtime: e.mtime,
+					clock: vfs.clock,
+					writer: me,
+					updatedAt: Date.now(),
+					pathClock: vfs.clock,
+					pathWriter: me,
+					contentClock: vfs.clock,
+					contentWriter: me,
+				};
+				newBase[norm] = { id: nodeId, nodeId, isFolder: false, sha256: sha, blobId: up.objectId, bucket: up.bucket, mtime: e.mtime, size: data.byteLength };
+				done++;
+				if (done === filesOnly.length || done % 3 === 0) stage(tx('Carico i file protetti sul cloud: {0} di {1}…', done, filesOnly.length));
+			});
+
+			const snap: VfsSnapshot = {
+				v: 2,
+				snapId: keyfile.vaultId.slice(0, 32),
+				createdAt: Date.now(),
+				maxClock: vfs.clock,
+				nodes: vfs.nodes,
+				incorporatedDeltas: [],
+			};
+			await vfsRemote.writeSnapshot(snap);
+			vfs.seenSnapId = snap.snapId;
+
+			// Ratchet permanently after verifying all encrypted blobs + snapshot succeeded
 			this.resetStateMemory();
-			let keep: string | null = null;
-			if (target) {
-				stage(target.kdf === 'pbkdf2' ? tx('Genero la chiave di cifratura…') : tx('Genero la chiave di cifratura (Argon2id usa 64 MB di memoria: può richiedere qualche secondo)…'));
-				const { keyfile, dek } = await createKeyfile(target.password, target.alg, target.names, target.kdf);
-				stage(tx('Salvo il file della chiave nel cloud…'));
-				const file = await writeKeyfile(inner, root.id, keyfile, old?.file);
-				keep = file.id;
-				this.state.keyKid = keyfile.kid;
-				this.keepKey(keyfile.kid, dek);
-			} else {
-				this.forgetKey();
-			}
-			this.t.encrypt = !!target;
-			if (target) {
-				this.t.alg = target.alg;
-				this.t.names = target.names;
-			}
+			this.state.keyKid = keyfile.kid;
+			this.state.rootId = root.id;
+			this.state.vfs = vfs;
+			this.state.base = newBase;
+			this.keyfileCache = keyfile;
+			this.keepKey(keyfile.kid, keyfile.vaultId, dek);
+			this.t.protected = true;
+			this.t.protectedLocked = true;
+			this.t.vaultId = keyfile.vaultId;
 			this.t.enabled = true;
 			await this.plugin.saveSettings();
 			await this.saveStateNow();
-			// the new setting is saved: the dialog can close, the old copies are removed while the status bar shows progress
+			this.plainRemote = null;
+			this.vfsRemote = vfsRemote;
 			hooks.onCommitted?.();
-			const oldFiles = (await inner.listAll(root.id)).filter((f) => f.parentId === root.id && f.id !== keep && f.name !== '.ambraia');
-			let done = 0;
-			stage(tx('Sposto nel cestino del cloud i vecchi file: {0} di {1}…', 0, oldFiles.length));
-			const queue = oldFiles.slice();
-			const worker = async () => {
-				for (let f = queue.shift(); f; f = queue.shift()) {
-					await (f.isFolder && inner.trashTree ? inner.trashTree(f.id) : inner.trash(f.id));
-					done++;
-					if (done === oldFiles.length || done % 5 === 0) stage(tx('Sposto nel cestino del cloud i vecchi file: {0} di {1}…', done, oldFiles.length));
-				}
-			};
-			await Promise.all(Array.from({ length: Math.min(4, oldFiles.length) }, worker));
+
+			// Permanently purge old plaintext files & folders from the cloud (bounded parallel)
+			const invAfter = await inner.listAll(root.id);
+			const protectedDirs = new Set([
+				(await vfsRemote.ensureMetaDir()).id,
+				...Array.from(await (async () => {
+					const inv = await vfsRemote.scanInventory(root.id);
+					return [...inv.bucketFolders.values()].map((f) => f.id);
+				})()),
+			]);
+			const oldTop = invAfter.filter(
+				(f) => f.parentId === root.id && f.id !== kfFile.id && !protectedDirs.has(f.id) && f.name !== '.ambraia',
+			);
+			if (oldTop.length) {
+				let removed = 0;
+				stage(tx('Elimino definitivamente i vecchi file in chiaro dal cloud: {0} di {1}…', 0, oldTop.length));
+				await runPool(oldTop, 6, async (f) => {
+					if (inner.permanentDelete) await inner.permanentDelete(f.id);
+					else if (f.isFolder && inner.trashTree) await inner.trashTree(f.id);
+					else await inner.trash(f.id);
+					removed++;
+					if (removed === oldTop.length || removed % 3 === 0) {
+						stage(tx('Elimino definitivamente i vecchi file in chiaro dal cloud: {0} di {1}…', removed, oldTop.length));
+					}
+				});
+			}
+
 			this.statusDetail = '';
-			this.secure = null;
-			this.addLog('info', target ? tx('Cartella nel cloud cifrata con {0}.', target.alg) : tx('Cifratura disattivata: i file nel cloud sono ora in chiaro.'));
+			this.addLog('info', tx('Protezione completa v2 attivata (permanente).'));
 		});
 	}
 
-	/**
-	 * Rewriting the cloud folder uploads the whole vault again (and the old copies stay in the
-	 * cloud trash for a while): refuse up front when it cannot fit, instead of leaving half of it.
-	 */
+	/** Starts Protected Mode v2 activation asynchronously so the user can keep navigating Obsidian. */
+	startProtectedUpgradeInBackground(password: string, hooks: ReformatHooks = {}): Promise<void> {
+		if (!this.connected || !this.folder) {
+			const msg = tx('Configura prima la cartella di sincronizzazione nelle impostazioni.');
+			this.upgradeProgress = '';
+			this.setStatus('paused', msg);
+			new Notice(msg, 7000);
+			return Promise.resolve();
+		}
+		if (this.upgradingBg) return this.upgradingBg;
+		this.upgradeProgress = tx('Preparazione Protezione Completa…');
+		new Notice(tx('Protezione Completa avviata in background su {0}: puoi continuare a usare Obsidian.', this.label), 6000);
+		this.emit();
+		const run = (async () => {
+			try {
+				await this.upgradeToProtected(password, {
+					onProgress: (msg) => {
+						this.upgradeProgress = msg;
+						hooks.onProgress?.(msg);
+						this.emit();
+					},
+					onCommitted: hooks.onCommitted,
+				});
+				this.upgradeProgress = '';
+				this.emit();
+				new Notice(tx('Protezione Completa attivata con successo su {0}.', this.label), 8000);
+			} catch (e) {
+				this.upgradeProgress = '';
+				this.emit();
+				new Notice(tx('Errore attivazione Protezione Completa su {0}: {1}', this.label, redact(String((e as Error)?.message ?? e))), 10000);
+				throw e;
+			} finally {
+				this.upgradingBg = null;
+			}
+		})();
+		this.upgradingBg = run;
+		return run;
+	}
+
+	/** Safely switches cloud folder without triggering false keyfile-missing tamper errors on protected vaults. */
+	async changeFolder(newFolder: string): Promise<'reused' | 'initialized' | 'locked'> {
+		const f = cleanPath(newFolder);
+		if (!f || f === this.folder) return 'reused';
+		const prevDek = this.dek ? new Uint8Array(this.dek) : null;
+		const prevKf = this.keyfileCache;
+		this.stop('idle');
+		await this.idle();
+		this.t.folder = f;
+		this.inner = null;
+		this.plainRemote = null;
+		this.vfsRemote = null;
+		this.problem = null;
+		this.statusDetail = '';
+		this.errStreak = 0;
+		this.backoffMs = 0;
+		this.backoffUntil = 0;
+		this.keyfileCache = null;
+		await this.plugin.saveSettings();
+		await this.resetState();
+
+		if (!this.t.protected) {
+			this.settingsChanged();
+			return 'reused';
+		}
+
+		const inner = this.getInner();
+		const root = await inner.findRoot();
+		const anyKf = root ? await readAnyKeyfile(inner, root.id).catch(() => null) : null;
+		if (anyKf) {
+			this.t.protected = true;
+			this.t.protectedLocked = true;
+			await this.plugin.saveSettings();
+			this.settingsChanged();
+			return this.status === 'locked' ? 'locked' : 'reused';
+		}
+
+		// Target folder is new/empty: preserve protection ratchet by writing keyfile v2 using unlocked DEK
+		if (prevDek && prevKf) {
+			const targetRoot = root ?? (await inner.createRoot());
+			const kfFile = await writeKeyfileV2(inner, targetRoot.id, prevKf, null);
+			const vfsRemote = new VfsRemoteStorage(inner, prevDek, prevKf, true, kfFile.rev);
+			vfsRemote.rootId = targetRoot.id;
+			this.t.protected = true;
+			this.t.protectedLocked = true;
+			this.t.vaultId = prevKf.vaultId;
+			this.keepKey(prevKf.kid, prevKf.vaultId, prevDek);
+			this.keyfileCache = prevKf;
+			this.dek = prevDek;
+			this.resetStateMemory();
+			this.state.keyKid = prevKf.kid;
+			this.state.rootId = targetRoot.id;
+			this.state.vfs = emptyVfsState(prevKf.vaultId);
+			await this.plugin.saveSettings();
+			await this.saveStateNow();
+			this.vfsRemote = vfsRemote;
+			this.plainRemote = null;
+			if (this.t.enabled) this.start();
+			this.emit();
+			return 'initialized';
+		}
+
+		this.t.protected = true;
+		this.t.protectedLocked = true;
+		await this.plugin.saveSettings();
+		this.setLocked();
+		return 'locked';
+	}
+
+	async listCloudFolders(parentPath = ''): Promise<string[]> {
+		const inner = this.getInner();
+		const p = cleanPath(parentPath);
+		const raw = inner.listFolders ? await inner.listFolders(p) : !p ? await this.vaultFolders() : [];
+		return raw.filter((x) => x && !isControlPath(x));
+	}
+
 	private async ensureRoomForEverything() {
 		this.spaceAt = 0;
 		const s = await this.getSpace(0);
@@ -588,107 +1039,59 @@ export class SyncManager {
 		let need = 0;
 		for (const e of await this.local.list()) if (!e.isFolder && !this.local.isIgnored(e.path)) need += e.size;
 		const free = s.total - s.used;
-		if (free < need) throw new QuotaError(tx('Spazio insufficiente su {0}: per riscrivere i file servono circa {1}, ma ne restano {2}. Libera spazio (svuota anche il cestino del cloud) e riprova.', this.label, formatBytes(need), formatBytes(Math.max(0, free))));
+		if (free < need) {
+			throw new QuotaError(
+				tx(
+					'Spazio insufficiente su {0}: per riscrivere i file servono circa {1}, ma ne restano {2}. Libera spazio (svuota anche il cestino del cloud) e riprova.',
+					this.label,
+					formatBytes(need),
+					formatBytes(Math.max(0, free)),
+				),
+			);
+		}
 	}
 
-	/** First connection to an empty or new folder with encryption. */
-	async setupEncryption(target: EncryptionChoice) {
-		const { keyfile, hasFiles } = await this.inspectRemote();
-		if (keyfile) throw new Error(tx('Questa cartella è già cifrata: usa la sua chiave principale.'));
-		await this.reformat(target, hasFiles);
+	async setupProtected(password: string, hooks: ReformatHooks = {}) {
+		const { keyfile, legacy } = await this.inspectRemote();
+		if (keyfile || legacy) throw new Error(tx('Questa cartella è già cifrata: usa la sua chiave principale.'));
+		await this.upgradeToProtected(password, hooks);
 	}
 
-	/** New master key, same data key: no file is re-uploaded. */
 	async changeMasterKey(current: string, next: string) {
 		await this.exclusive(async () => {
 			const inner = this.getInner();
 			const root = await inner.findRoot();
-			const kf = root ? await readKeyfile(inner, root.id) : null;
-			if (!root || !kf) throw new EncryptionStateError('keyfile-missing');
-			const dek = await unlockKeyfile(kf.keyfile, current);
-			const nk = await rewrapKeyfile(kf.keyfile, dek, next, this.settings.syncKdf);
-			await writeKeyfile(inner, root.id, nk, kf.file);
-			this.keepKey(nk.kid, dek);
-			this.secure = null;
+			const kf = root ? await readKeyfileV2(inner, root.id) : null;
+			if (!root || !kf) throw new EncryptionStateError(this.t.protectedLocked ? 'keyfile-missing-tamper' : 'keyfile-missing');
+			const dek = await unlockVaultKeyfileV2(kf.keyfile, current);
+			const nk = await rewrapVaultKeyfileV2(kf.keyfile, dek, next);
+			await writeKeyfileV2(inner, root.id, nk, kf.file);
+			this.keyfileCache = nk;
+			this.keepKey(nk.kid, nk.vaultId, dek);
+			this.vfsRemote = null;
 			this.addLog('info', tx('Chiave principale cambiata.'));
 		});
 		this.requestSync();
 	}
 
-	/** Remote turned plain on another device: follow it on this one. */
-	async turnOffEncryptionHere() {
-		this.t.encrypt = false;
-		this.forgetKey();
-		await this.plugin.saveSettings();
-		await this.resetState();
-		this.start();
-	}
+	// ------------------------------------------------------------ device list & registry
 
-	// ------------------------------------------------------------ pairing and device list
-
-	/** Small control folders next to the vault folder (pairing offers, device list). */
 	controlRemote(folder: string, creds: Credentials | null = this.creds): Remote {
 		if (!creds) throw new AuthError('not-connected');
 		return this.remoteFor(creds, folder);
 	}
-
-	/**
-	 * One-time code for a new device: valid 5 minutes, deleted when used, expired or when the window
-	 * closes. Nothing secret is attached to the code: folder, encryption settings, data key and
-	 * circle key are sent only after the user approves the new device, encrypted for it alone.
-	 * Account access never travels: the new device signs in to the cloud by itself.
-	 * Any device of the list can invite: the new device gets a certificate signed by this one.
-	 */
-	async startPairing(): Promise<PairingOffer> {
-		if (!this.connected) throw new AuthError('not-connected');
-		if (this.t.encrypt && !this.dek) await this.prepare().catch(() => false);
-		const me = { id: deviceId(this.app), name: deviceName(this.app) };
-		const offer = new PairingOffer(this.controlRemote(pairFolder(this.folder)), { provider: this.provider, folder: this.folder, from: me }, async (ack) => {
-			const dek = this.t.encrypt ? this.dek : null;
-			const reg = await this.registry();
-			const ck = this.circleKey();
-			let intro: { cert?: DeviceCert; members?: Record<string, string>; revoked?: Record<string, number> } = {};
-			if (reg) {
-				// a device removed earlier with the same id is let in again by this new approval
-				await reg.readmit(ack.id, me).catch(() => undefined);
-				const { members, revoked, cert, sign } = await reg.introduce(me.id);
-				const rest = { ...revoked };
-				delete rest[ack.id];
-				intro = { cert: await issueCert(sign, ack.id, ack.spub, cert), members: { ...members, [ack.id]: ack.spub }, revoked: rest };
-				const t = this.trust() ?? emptyTrust();
-				t.members[ack.id] = ack.spub;
-				delete t.revoked[ack.id];
-				this.saveTrust(t);
-			}
-			return {
-				encrypt: this.t.encrypt,
-				alg: this.t.alg,
-				names: this.t.names,
-				sharedKey: this.t.sharedKey,
-				kid: dek ? this.state.keyKid : undefined,
-				dek: dek ? b64(dek) : undefined,
-				circle: !this.t.encrypt && ck ? b64(ck) : undefined,
-				...intro,
-			};
-		});
-		await offer.publish();
-		return offer;
-	}
-
-	// ------------------------------------------------------------ device keys (keychain only)
 
 	private circleKey(): Uint8Array | null {
 		const v = this.secret(this.sfx('ambraia-circle'));
 		return v ? unb64(v) : null;
 	}
 
-	/** Trusted devices and removals known to this device for this service (keychain). */
 	private trust(): TrustState | null {
 		const raw = this.secret(this.sfx('ambraia-circle-trust'));
 		if (!raw) return null;
 		try {
 			const t = JSON.parse(raw) as TrustState;
-			return t && t.v === 1 && t.members && t.revoked ? t : null;
+			return t && (t.v === 2 || (t.v as number) === 1) && t.members && t.revoked ? t : null;
 		} catch {
 			return null;
 		}
@@ -703,72 +1106,115 @@ export class SyncManager {
 		return {
 			circleKey: () => this.circleKey(),
 			setCircleKey: (k) => this.setSecret(this.sfx('ambraia-circle'), b64(k)),
-			signKeys: () => deviceSignKeys(this.app),
 			trust: () => this.trust(),
 			saveTrust: (t) => this.saveTrust(t),
-			cert: () => {
-				const raw = this.secret(this.sfx('ambraia-circle-cert'));
+			intro: () => {
+				const raw = this.secret(this.sfx('ambraia-circle-intro'));
 				try {
-					return raw ? (JSON.parse(raw) as DeviceCert) : null;
+					return raw ? (JSON.parse(raw) as DeviceIntro) : null;
 				} catch {
 					return null;
 				}
 			},
-			setCert: (c) => this.setSecret(this.sfx('ambraia-circle-cert'), c ? JSON.stringify(c) : ''),
+			setIntro: (i) => this.setSecret(this.sfx('ambraia-circle-intro'), i ? JSON.stringify(i) : ''),
 		};
 	}
 
-	/**
-	 * New device, after the code: takes over encryption settings and data key.
-	 * Returns false when the master key is still needed.
-	 */
-	async adoptPairing(p: PairPayload): Promise<boolean> {
-		// circle key (plain folders), certificate and trusted devices travel only inside the approved, encrypted grant
-		if (p.circle) this.setSecret(this.sfx('ambraia-circle'), p.circle);
-		if (p.cert) this.setSecret(this.sfx('ambraia-circle-cert'), JSON.stringify(p.cert));
-		if (p.members) this.saveTrust({ v: 1, members: { ...p.members }, revoked: { ...(p.revoked ?? {}) }, restored: {} });
-		this.registryCache = null;
-		this.t.alg = p.alg ?? this.t.alg;
-		this.t.names = p.names ?? this.t.names;
-		this.t.sharedKey = p.sharedKey ?? this.t.sharedKey;
-		const dek = payloadKey(p);
-		if (p.encrypt) {
-			const inner = this.getInner();
-			const root = await inner.findRoot();
-			const kf = root ? await readKeyfile(inner, root.id) : null;
-			this.t.encrypt = !!kf;
-			if (kf && dek && kf.keyfile.kid === p.kid && (await keyMatches(kf.keyfile, dek))) {
-				this.keepKey(kf.keyfile.kid, dek);
-				this.t.enabled = true;
-				await this.plugin.saveSettings();
-				this.start();
-				return true;
-			}
-			if (kf) {
-				await this.plugin.saveSettings();
-				return false;
-			}
+	async exportBootstrapTarget(newDevId: string): Promise<{
+		target: {
+			id: string;
+			provider: ProviderId;
+			folder: string;
+			protected: boolean;
+			protectedLocked: boolean;
+			vaultId?: string;
+			sharedKey: boolean;
+			credentials: Credentials;
+			circleKey?: string;
+			intro?: DeviceIntro;
+			members?: Record<string, number>;
+			revoked?: Record<string, number>;
+		};
+	} | null> {
+		if (!this.connected || !this.creds) return null;
+		if (this.t.protected && !this.dek) await this.prepare().catch(() => false);
+		const reg = await this.registry().catch(() => null);
+		const meId = deviceId(this.app);
+		let extra: { intro?: DeviceIntro; members?: Record<string, number>; revoked?: Record<string, number> } = {};
+		if (reg) {
+			await reg.readmit(newDevId, { id: meId, name: deviceName(this.app) }).catch(() => undefined);
+			const res = await reg.introduce(meId, newDevId);
+			const rest = { ...res.revoked };
+			delete rest[newDevId];
+			extra = { intro: res.intro, members: { ...res.members, [newDevId]: res.intro.at }, revoked: rest };
 		}
-		this.t.encrypt = false;
+		const ck = this.t.protected ? null : this.circleKey();
+		return {
+			target: {
+				id: this.t.id,
+				provider: this.provider,
+				folder: this.folder,
+				protected: this.t.protected,
+				protectedLocked: this.t.protectedLocked,
+				vaultId: this.t.vaultId,
+				sharedKey: this.t.sharedKey,
+				credentials: this.creds,
+				...(ck ? { circleKey: b64(ck) } : {}),
+				...extra,
+			},
+		};
+	}
+
+	async applyBootstrapTarget(
+		entry: {
+			id: string;
+			provider: ProviderId;
+			folder: string;
+			protected: boolean;
+			protectedLocked: boolean;
+			vaultId?: string;
+			sharedKey: boolean;
+			credentials: Credentials;
+			circleKey?: string;
+			intro?: DeviceIntro;
+			members?: Record<string, number>;
+			revoked?: Record<string, number>;
+		},
+		dek?: Uint8Array | null,
+		kid?: string,
+	): Promise<void> {
+		this.t.provider = entry.provider;
+		this.t.folder = entry.folder;
+		this.t.protected = entry.protected;
+		this.t.protectedLocked = entry.protectedLocked || entry.protected;
+		this.t.vaultId = entry.vaultId;
+		this.t.sharedKey = entry.sharedKey;
+		await this.saveCredentials(entry.credentials);
+		if (entry.circleKey) this.setSecret(this.sfx('ambraia-circle'), entry.circleKey);
+		if (entry.intro) this.setSecret(this.sfx('ambraia-circle-intro'), JSON.stringify(entry.intro));
+		if (entry.members) {
+			this.saveTrust({ v: 2, members: { ...entry.members }, revoked: { ...(entry.revoked ?? {}) }, restored: {} });
+		}
+		this.registryCache = null;
+		if (entry.protected && dek && entry.vaultId) {
+			this.keepKey(kid ?? 'v2', entry.vaultId, dek);
+		}
 		this.t.enabled = true;
 		await this.plugin.saveSettings();
 		this.start();
-		return true;
 	}
 
 	private registryCache: { key: string; reg: DeviceRegistry } | null = null;
 	private lastBeat = 0;
 
-	/** Device list of this cloud folder; null while an encrypted folder is locked. */
 	async registry(): Promise<DeviceRegistry | null> {
 		if (!this.connected) return null;
-		if (this.t.encrypt && !this.dek) await this.prepare().catch(() => false);
-		if (this.t.encrypt && !this.dek) return null;
-		const cacheKey = `${this.provider}|${this.folder}|${this.t.encrypt ? this.state.keyKid : 'plain'}`;
+		if (this.t.protected && !this.dek) await this.prepare().catch(() => false);
+		if (this.t.protected && (!this.dek || !this.t.vaultId)) return null;
+		const cacheKey = `${this.provider}|${this.folder}|${this.t.protected ? this.t.vaultId : 'plain'}`;
 		if (this.registryCache?.key === cacheKey) return this.registryCache.reg;
-		const key = this.t.encrypt && this.dek ? await subKey(this.dek, 'ambraia devices v1') : null;
+		const key = this.t.protected && this.dek && this.t.vaultId ? await deriveCircleKey(this.dek, this.t.vaultId) : null;
 		const place = this.controlRemote(await devicesFolder(this.folder));
-		// 1.0.0 kept the list at the top of the cloud space: moved once into the vault folder
 		if (!this.registryMoved) {
 			this.registryMoved = true;
 			await moveLegacyRegistry(this.controlRemote(await legacyDevicesFolder(this.folder)), place);
@@ -778,7 +1224,6 @@ export class SyncManager {
 		return reg;
 	}
 
-	/** Publishes this device in the list and runs a command addressed to it. */
 	async beat(force = false) {
 		if (!force && Date.now() - this.lastBeat < BEAT_EVERY) return;
 		this.lastBeat = Date.now();
@@ -788,7 +1233,6 @@ export class SyncManager {
 			const folders = this.hub.managers.filter((m) => m.connected).map((m) => ({ p: m.t.provider, f: m.folder }));
 			const cmd = await reg.heartbeat({ id: deviceId(this.app), name: deviceName(this.app), platform: platformName(), version: this.plugin.manifest.version, folders });
 			if (cmd) return void (await this.hub.runCommand(this, cmd));
-			// shared links travel with the device list (encrypted), so every device can answer and manage them
 			const me = deviceId(this.plugin.app);
 			await this.plugin.shares?.syncWith({ readShares: () => reg.readShares(), writeShare: (id, d) => reg.writeShare(id, d, me), removeShare: (id) => reg.removeShare(id) });
 		} catch (e) {
@@ -796,23 +1240,20 @@ export class SyncManager {
 		}
 	}
 
-	/** Removes this device from the list (before forgetting the service here). */
 	async leaveRegistry() {
 		try {
 			const reg = this.connected ? await this.registry() : null;
 			await reg?.forget(deviceId(this.app));
 		} catch {
-			/* offline: the entry simply ages */
+			/* offline */
 		}
 		this.registryCache = null;
 	}
 
-	/** A command arrived for this device: acknowledged by deleting it with the entry. */
 	commandDone(_c: DeviceCommand) {
 		return this.leaveRegistry();
 	}
 
-	/** New sign-in for a service whose access expired or was revoked: folder, encryption and state stay. */
 	async reauthenticate(c: Credentials) {
 		this.stop('off');
 		await this.saveCredentials(c);
@@ -828,8 +1269,8 @@ export class SyncManager {
 
 	// ------------------------------------------------------------ lifecycle
 
-	/** Loads credentials and state; starts when enabled. Returns false when this device still has to be linked. */
 	async init(): Promise<boolean> {
+		this.cleanupLegacyLocalSecrets();
 		this.creds = this.loadCredentials();
 		await this.loadState();
 		this.loadHealth();
@@ -867,7 +1308,6 @@ export class SyncManager {
 		}
 	};
 
-	/** Vault events, forwarded by the hub. */
 	onDelete(f: TAbstractFile) {
 		if (f instanceof TFolder) {
 			for (const k of Object.keys(this.state.base)) if (k.startsWith(f.path + '/')) this.dirty.add(k);
@@ -891,12 +1331,10 @@ export class SyncManager {
 		if (this.started) this.requestSync();
 	}
 
-	/** Leaving the foreground: push what is pending. */
 	flush() {
 		if (this.started && this.dirty.size) this.requestSync();
 	}
 
-	/** Files changed on disk by another service: send them here too. */
 	markDirty(paths: string[], full = false) {
 		if (!this.started) return;
 		for (const p of paths) if (!this.local.isIgnored(p)) this.dirty.add(p);
@@ -914,6 +1352,57 @@ export class SyncManager {
 		}, Math.max(300, this.settings.pushDelayMs));
 	}
 
+	/**
+	 * Silently validates the local sync index and schedules a full reconciliation once
+	 * per plugin version update so corrupted entries or drift never cause lost files.
+	 */
+	checkHealthOnUpdate(): { repaired: boolean; upgraded: boolean } {
+		let repaired = false;
+		const base = this.state?.base;
+		if (!this.state || this.state.vaultKey !== this.stateKey || !base || typeof base !== 'object' || Array.isArray(base)) {
+			this.resetStateMemory();
+			repaired = true;
+		} else {
+			for (const [k, v] of Object.entries(base)) {
+				if (!k || !v || typeof v !== 'object' || typeof (v as { hash?: unknown }).hash !== 'string') {
+					delete base[k];
+					repaired = true;
+				}
+			}
+			if (!Array.isArray(this.state.pendingRenames)) {
+				this.state.pendingRenames = [];
+				repaired = true;
+			}
+		}
+		if (repaired) {
+			this.addLog('warn', tx('Indice locale della sincronizzazione riparato automaticamente.'));
+		}
+
+		let upgraded = false;
+		const curVer = String(this.plugin.manifest.version || '');
+		const auditKey = this.sfx('ambraia-audit-ver');
+		let prevVer = '';
+		try {
+			prevVer = String(this.app.loadLocalStorage(auditKey) ?? '');
+		} catch {
+			/* ignore */
+		}
+		if (curVer && prevVer !== curVer) {
+			upgraded = !!prevVer;
+			try {
+				this.app.saveLocalStorage(auditKey, curVer);
+			} catch {
+				/* ignore */
+			}
+			if (upgraded) {
+				this.again = true;
+				this.againFull = true;
+				this.addLog('info', tx('Controllo automatico post-aggiornamento ({0}) avviato.', curVer));
+			}
+		}
+		return { repaired, upgraded };
+	}
+
 	start() {
 		if (this.started) return;
 		if (!this.connected) {
@@ -921,6 +1410,7 @@ export class SyncManager {
 			return;
 		}
 		if (this.state.vaultKey !== this.stateKey) this.state = emptyState(this.stateKey);
+		this.checkHealthOnUpdate();
 		this.started = true;
 		this.setStatus('idle');
 		this.ticker = window.setInterval(() => this.tick(), 1000);
@@ -943,11 +1433,11 @@ export class SyncManager {
 		await this.saveStateNow();
 	}
 
-	/** Call after changing provider, folder or sync options. */
 	settingsChanged() {
+		this.vfsRemote = null;
+		this.plainRemote = null;
 		if (this.state.vaultKey !== this.stateKey && !this.running) {
 			this.inner = null;
-			this.secure = null;
 			this.state = emptyState(this.stateKey);
 		}
 		if (this.t.enabled && this.connected && !this.started && this.status !== 'locked') this.start();
@@ -978,7 +1468,6 @@ export class SyncManager {
 		}
 	}
 
-	/** Config files don't emit vault events: compare stat with the last synced state. */
 	private async scanConfig() {
 		try {
 			const entries = await this.local.listConfigOnly();
@@ -1025,8 +1514,8 @@ export class SyncManager {
 			return;
 		}
 		this.backoffUntil = 0;
+		if (this.problem?.kind === 'root') this.errStreak = 0;
 		if (this.quota) {
-			// the user may have freed space: look again now
 			this.quotaProbe = true;
 			this.spaceAt = 0;
 		}
@@ -1039,7 +1528,7 @@ export class SyncManager {
 			let doFull = full;
 			do {
 				this.again = false;
-				await this.hub.serial(() => this.cycle(doFull));
+				await this.cycle(doFull);
 				doFull = this.againFull;
 				this.againFull = false;
 			} while (this.again && this.started && !this.blocked && Date.now() >= this.backoffUntil);
@@ -1049,18 +1538,25 @@ export class SyncManager {
 		}
 	}
 
-	private engine(massMode: 'block' | 'allow' | 'restore') {
-		return new SyncEngine(this.state, this.local, this.secure!, {
+	private sharedEngineOpts(massMode: 'block' | 'allow' | 'restore') {
+		return {
 			maxFileSize: this.settings.maxFileSizeMB * 1024 * 1024,
 			allowMassDelete: massMode !== 'block',
 			massDeleteMode: massMode,
 			conflictLabel: tx('conflitto'),
-			log: (m) => this.addLog('info', m),
-			conflictMode: 'merge',
+			log: (m: string) => this.addLog('info', m),
+			conflictMode: 'merge' as const,
 			bases: this.hub.bases,
 			noUploads: !!this.quota && !this.quotaProbe,
-			canUpload: (bytes) => this.checkSpace(bytes),
-		});
+			canUpload: (bytes: number) => this.checkSpace(bytes),
+			withVaultLock: <T>(fn: () => Promise<T>) => this.hub.withVaultLock(fn),
+			onLocalWrite: (path: string, sha: string) => this.hub.writeGuard.expect(path, sha, this.id),
+			onProgress: async () => this.saveStateNow(),
+		};
+	}
+
+	private plainEngine(massMode: 'block' | 'allow' | 'restore') {
+		return new SyncEngine(this.state, this.local, this.plainRemote!, this.sharedEngineOpts(massMode));
 	}
 
 	private async cycle(full: boolean, massMode: 'block' | 'allow' | 'restore' = 'block') {
@@ -1070,7 +1566,7 @@ export class SyncManager {
 		if (full) this.lastFull = Date.now();
 		const busy = snapshot.size > 0 || full;
 		try {
-			if (!this.secure) {
+			if (!this.vfsRemote && !this.plainRemote) {
 				if (!(await this.prepare())) {
 					for (const p of snapshot) this.dirty.add(p);
 					return;
@@ -1078,7 +1574,17 @@ export class SyncManager {
 				full = true;
 			}
 			if (busy || full) this.setStatus('syncing');
-			const report = await this.engine(massMode).run(snapshot, full);
+
+			let report: SyncReport;
+			if (this.vfsRemote && this.dek && this.t.vaultId) {
+				const devId = deviceId(this.app);
+				const devTag = await deriveDeviceTag(this.dek, this.t.vaultId, devId);
+				const engine = new VfsSyncEngine(this.state, this.local, this.vfsRemote, devId, devTag, this.sharedEngineOpts(massMode));
+				report = await engine.run(snapshot, full);
+			} else {
+				report = await this.plainEngine(massMode).run(snapshot, full);
+			}
+
 			for (const p of report.retry) this.dirty.add(p);
 			this.handleReport(report);
 			this.hub.localChanged(this, report);
@@ -1119,7 +1625,6 @@ export class SyncManager {
 			this.backoffMs = Math.min(server && this.failCount > 3 ? 5 * MIN : 60_000, Math.max(3000, this.backoffMs * 2));
 			this.backoffUntil = now + this.backoffMs;
 			if (server || (online && othersOk)) {
-				// the device is online: the problem is on the service side
 				const msg = server
 					? tx('{0} non risponde correttamente (errore {1} del server). Riprovo automaticamente; le modifiche restano su questo dispositivo.', name, e.status)
 					: tx('{0} non è raggiungibile, mentre la connessione funziona. Riprovo automaticamente; le modifiche restano su questo dispositivo.', name);
@@ -1131,7 +1636,6 @@ export class SyncManager {
 			return;
 		}
 		if (e instanceof QuotaError) {
-			// refused outside the upload phase (folder creation, key file…): same treatment
 			const r = emptyReport();
 			r.quota = e.message || 'quota';
 			this.enterQuota(r);
@@ -1150,16 +1654,16 @@ export class SyncManager {
 			return;
 		}
 		if (e instanceof EncryptionStateError) {
-			this.secure = null;
-			if (e.kind === 'keyfile-missing') {
-				const msg = tx('Il file della chiave di cifratura manca nella cartella nel cloud. Per proteggere i dati la sincronizzazione è in pausa: ripristinalo dal cestino del cloud oppure, se hai disattivato la cifratura su un altro dispositivo, disattivala anche qui (Impostazioni → Sincronizzazione).');
+			this.vfsRemote = null;
+			this.plainRemote = null;
+			if (e.kind === 'keyfile-missing-tamper' || e.kind === 'keyfile-missing') {
+				const msg = tx('Protezione attiva bloccata: il file .ambraia-vault.json manca o è stato alterato sul cloud. La sincronizzazione è fermata per impedire downgrade non sicuri.');
 				this.addLog('error', msg);
 				new Notice('Ambraia: ' + msg, 15000);
 				this.stop('error');
-				this.statusDetail = msg;
+				this.setStatus('error', msg);
 				return;
 			}
-			// the key file changed or appeared: inspect it again on the next cycle
 			this.addLog('info', tx('Impostazioni di cifratura cambiate nel cloud: le rileggo.'));
 			this.again = true;
 			this.againFull = true;
@@ -1172,7 +1676,9 @@ export class SyncManager {
 					? tx('Scegli la cartella dell’app {0} in Impostazioni → Sincronizzazione.', name)
 					: m === 'desktop-only'
 						? tx('{0} funziona solo su computer (tramite la sua app desktop).', name)
-						: tx('Accesso a {0} scaduto o revocato: ricollega il servizio dalle impostazioni.', name) + (m && m !== 'not-connected' ? ` (${m})` : '');
+						: this.provider === 'onedrive'
+							? tx('Conferma l’accesso a OneDrive su questo dispositivo dalle impostazioni.')
+							: tx('Accesso a {0} scaduto o revocato: ricollega il servizio dalle impostazioni.', name) + (m && m !== 'not-connected' ? ` (${m})` : '');
 			this.addLog('error', msg);
 			new Notice(`Ambraia: ${msg}`, 10000);
 			this.stop('auth');
@@ -1180,9 +1686,7 @@ export class SyncManager {
 			return;
 		}
 		if (e instanceof RootMissingError) {
-			const msg = tx('La cartella "{0}" su {1} è stata eliminata o spostata. La sincronizzazione è in pausa: ripristinala dal cestino oppure usa "Riallinea da zero" nelle impostazioni.', this.folder, name);
-			// nothing is touched while the folder is missing; look again every 15 minutes in case
-			// it was a hiccup of the service or the user restores it from the trash
+			const msg = tx('La cartella "{0}" su {1} è stata eliminata o spostata. La sincronizzazione è in pausa: puoi ricrearla dalle impostazioni per riprendere subito.', this.folder, name);
 			this.backoffMs = 0;
 			this.backoffUntil = now + 15 * MIN;
 			this.setStatus('error', msg);
@@ -1196,7 +1700,6 @@ export class SyncManager {
 			return;
 		}
 		this.addLog('error', String((e as Error)?.stack ?? e));
-		// unexpected answers: back off further and further, tell the user once it persists
 		this.errStreak++;
 		this.backoffMs = Math.min(this.errStreak >= 3 ? 30 * MIN : 120_000, Math.max(5000, this.backoffMs * 2));
 		this.backoffUntil = now + this.backoffMs;
@@ -1214,7 +1717,6 @@ export class SyncManager {
 		return `${this.id}:${kind}`;
 	}
 
-	/** Records a service-side problem; tells the user once (deduplicated across restarts). */
 	private noteProblem(kind: Problem['kind'], msg: string, notify: boolean, sticky = false) {
 		const p = this.problem?.kind === kind ? this.problem : { kind, msg, since: Date.now() };
 		p.msg = msg;
@@ -1227,7 +1729,6 @@ export class SyncManager {
 		this.emit();
 	}
 
-	/** A cycle went through: clear outages / limits and say so when the user was warned. */
 	private recovered() {
 		this.failSince = 0;
 		this.failCount = 0;
@@ -1252,7 +1753,6 @@ export class SyncManager {
 		this.plannedBytes = 0;
 		if (report.quota) this.enterQuota(report);
 		else if (this.quota && (report.uploaded.length || this.quotaProbe)) {
-			// uploads went through, or the probe found nothing to refuse: say so only when it is certain
 			const s = this.space;
 			const fresh = !!s && Date.now() - this.spaceAt < 5 * MIN && s.total - s.used > 0;
 			this.leaveQuota(report.uploaded.length > 0 || fresh);
@@ -1261,11 +1761,9 @@ export class SyncManager {
 		this.trackFileErrors(report);
 		if (this.quota) this.setStatus('full', tx('{0} è pieno: caricamenti sospesi', this.label));
 		else this.setStatus(report.errors.length ? 'error' : 'idle', report.errors.length ? tx('{0} errori (verranno ritentati)', report.errors.length) : '');
-		// tests that replace the cloud call beat() explicitly
 		if (this.hub.deviceList && !this.hub.remoteFactory) void this.beat();
 	}
 
-	/** Free space on the account (cached; null = unknown / unlimited / not supported). */
 	async getSpace(maxAgeMs = 15 * MIN): Promise<Space | null> {
 		if (Date.now() - this.spaceAt < maxAgeMs) return this.space;
 		if (this.spaceBusy) return this.spaceBusy;
@@ -1295,7 +1793,6 @@ export class SyncManager {
 
 	private shortBy: { free: number; need: number } | null = null;
 
-	/** Pre-flight before uploading: never start uploads that cannot fit in the cloud. */
 	private async checkSpace(bytes: number): Promise<boolean> {
 		this.plannedBytes = bytes;
 		const s = await this.getSpace(bytes > 20 * 1024 * 1024 ? 2 * MIN : 15 * MIN);
@@ -1350,12 +1847,10 @@ export class SyncManager {
 		this.requestSync();
 	}
 
-	/** Periodic check while the cloud is full: try uploading again once there is room. */
 	async recheckQuota() {
 		if (!this.quota) return;
 		const s = await this.getSpace(0);
 		if (s && s.total - s.used <= (await this.pendingBytes())) return;
-		// enough space, or no way to know: the next cycle tries the uploads
 		this.quotaProbe = true;
 		this.requestSync();
 	}
@@ -1394,7 +1889,6 @@ export class SyncManager {
 			const o = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { quota?: { since: number; reason: string } } | null;
 			if (o?.quota?.since) {
 				this.quota = o.quota;
-				// look again at the first cycle: space may have been freed meanwhile
 				this.quotaProbe = true;
 			}
 		} catch {
@@ -1421,7 +1915,7 @@ export class SyncManager {
 			this.running = true;
 			try {
 				for (const p of e.paths) this.dirty.add(p);
-				await this.hub.serial(() => this.cycle(true, choice));
+				await this.cycle(true, choice);
 			} finally {
 				this.running = false;
 				this.emit();
@@ -1435,13 +1929,13 @@ export class SyncManager {
 		if (r.downloaded.length) parts.push(`↓${r.downloaded.length}`);
 		if (r.deletedLocal.length + r.deletedRemote.length) parts.push(`✕${r.deletedLocal.length + r.deletedRemote.length}`);
 		if (r.renamedLocal.length + r.renamedRemote.length) parts.push(`⇄${r.renamedLocal.length + r.renamedRemote.length}`);
-		if (parts.length)
+		if (parts.length) {
 			this.addLog(
 				'info',
 				`${parts.join(' ')}  ${[...r.uploaded.map((x) => '↑ ' + x), ...r.downloaded.map((x) => '↓ ' + x), ...r.deletedLocal.map((x) => '✕ ' + x), ...r.deletedRemote.map((x) => '✕☁ ' + x), ...r.renamedLocal, ...r.renamedRemote].slice(0, 20).join(', ')}`,
 			);
+		}
 		for (const err of r.errors) this.addLog('error', `${err.path}: ${err.error}`);
-		// one version everywhere, decided automatically: just a line in the log
 		if (r.merged.length) this.addLog('info', tx('Modifiche fatte su due dispositivi unite in una sola versione: {0}', r.merged.join(', ')));
 		for (const x of r.replaced) this.addLog('info', tx('"{0}" modificato negli stessi punti su due dispositivi: vale la versione più recente.', x.path));
 		const cfg = r.downloaded.filter((p) => this.local.isConfigPath(p));
@@ -1464,20 +1958,26 @@ export class SyncManager {
 	statusText(): { icon: string; text: string; tip: string } {
 		const pending = this.dirty.size;
 		const last = this.state.lastSync ? new Date(this.state.lastSync).toLocaleTimeString() : tx('mai');
-		const lock = this.t.encrypt ? ' · ' + tx('cifrato') : '';
+		const lock = this.t.protected ? ' · ' + tx('protetto') : '';
 		switch (this.status) {
 			case 'off':
-				return { icon: 'cloud-off', text: '', tip: tx('Sincronizzazione disattivata – clic per configurare') };
+				return {
+					icon: 'cloud-off',
+					text: '',
+					tip: this.isFolderProvider && !this.localBase
+						? tx('Configura la cartella su questo dispositivo per avviare la sincronizzazione.')
+						: tx('Sincronizzazione disattivata – clic per configurare'),
+				};
 			case 'syncing':
 				return { icon: 'refresh-cw', text: pending ? String(pending) : '', tip: this.statusDetail || tx('Sincronizzazione in corso…') };
 			case 'offline':
 				return { icon: 'wifi-off', text: pending ? String(pending) : '', tip: this.statusDetail || tx('Offline') };
 			case 'error':
-				return { icon: 'alert-triangle', text: '', tip: tx('Errore: {0}', this.statusDetail) };
+				return { icon: 'alert-triangle', text: '', tip: this.statusDetail ? tx('Errore: {0}', this.statusDetail) : tx('Sincronizzazione in errore') };
 			case 'auth':
 				return { icon: 'key-round', text: '', tip: this.statusDetail || tx('Ricollega {0}', this.label) };
 			case 'locked':
-				return { icon: 'lock', text: '', tip: tx('Dati cifrati: inserisci la chiave principale per sbloccare') };
+				return { icon: 'lock', text: '', tip: tx('Dati protetti: inserisci la chiave principale per sbloccare') };
 			case 'paused':
 				return { icon: 'pause-circle', text: '', tip: this.statusDetail || tx('In pausa') };
 			case 'full':
@@ -1500,13 +2000,45 @@ export class SyncManager {
 		this.dirty.clear();
 	}
 
-	/** Forget the link with the cloud folder (files are NOT deleted anywhere). */
 	async resetState() {
 		this.stop('off');
 		this.resetStateMemory();
 		this.inner = null;
-		this.secure = null;
+		this.vfsRemote = null;
+		this.plainRemote = null;
 		await this.saveStateNow();
+	}
+
+	async recoverMissingRoot(): Promise<void> {
+		this.stop('off');
+		this.backoffMs = 0;
+		this.backoffUntil = 0;
+		this.failSince = 0;
+		this.failCount = 0;
+		this.errStreak = 0;
+		if (this.problem) {
+			const key = this.alertKey(this.problem.kind);
+			this.hub.alerts.dismiss(key);
+			this.hub.alerts.reset(key);
+			this.problem = null;
+		}
+		this.statusDetail = '';
+		this.resetStateMemory();
+		this.inner = null;
+		this.vfsRemote = null;
+		this.plainRemote = null;
+		await this.saveStateNow();
+
+		const inner = this.getInner();
+		let root = await inner.findRoot();
+		if (!root) root = await inner.createRoot();
+		this.state.rootId = root.id;
+		await this.saveStateNow();
+
+		this.setStatus('idle');
+		this.start();
+		void this.syncNow(true);
+		this.emit();
 	}
 
 	async disconnect() {
@@ -1519,7 +2051,6 @@ export class SyncManager {
 		this.emit();
 	}
 
-	/** Removes everything this device stored for the service (state file, credentials, key). */
 	async destroy() {
 		this.stop('off');
 		await this.idle();
@@ -1530,12 +2061,11 @@ export class SyncManager {
 			/* ignore */
 		}
 		this.forgetKey();
-		// keys of the device list stay only while the service is used on this device
-		for (const k of ['ambraia-circle', 'ambraia-circle-trust', 'ambraia-circle-cert', 'ambraia-circle-owner']) {
+		for (const k of ['ambraia-circle', 'ambraia-circle-trust', 'ambraia-circle-cert', 'ambraia-circle-owner', 'ambraia-circle-intro']) {
 			try {
 				if (this.secret(this.sfx(k))) this.setSecret(this.sfx(k), '');
 			} catch {
-				/* keychain unavailable */
+				/* ignore */
 			}
 		}
 		this.registryCache = null;
@@ -1551,9 +2081,8 @@ export class SyncManager {
 		}
 	}
 
-	/** Resolves when no cycle is running (used by tests and before risky operations). */
 	async idle() {
-		while (this.running) await new Promise((r) => window.setTimeout(r, 5));
+		while (this.running || this.upgradingBg) await new Promise((r) => window.setTimeout(r, 5));
 	}
 
 	get isMobile() {
@@ -1561,36 +2090,4 @@ export class SyncManager {
 	}
 }
 
-/** Default cloud directory: "Ambraia/<vault name>". */
-export const defaultFolder = (vault: string) => `Ambraia/${cleanPath(vault.replace(/[\\/:*?"<>|]/g, '_')) || 'Vault'}`;
-
-/** Signing key of this device (one per device and vault, kept in the keychain). */
-const signCache = new WeakMap<App, Promise<SignKeys>>();
-export function deviceSignKeys(app: App): Promise<SignKeys> {
-	let p = signCache.get(app);
-	if (!p) {
-		p = loadSignKeys(app);
-		signCache.set(app, p);
-	}
-	return p;
-}
-
-async function loadSignKeys(app: App): Promise<SignKeys> {
-	const ID = 'ambraia-device-sign';
-	try {
-		const raw = app.secretStorage.getSecret(ID);
-		if (raw) {
-			const k = JSON.parse(raw) as SignKeys;
-			if (k?.pub && k.jwk) return k;
-		}
-	} catch {
-		/* new key below */
-	}
-	const k = await newSignKeys();
-	try {
-		app.secretStorage.setSecret(ID, JSON.stringify(k));
-	} catch {
-		/* keychain unavailable: the key lives for this session */
-	}
-	return k;
-}
+export const defaultFolder = (_vault = '') => 'Ambraia';

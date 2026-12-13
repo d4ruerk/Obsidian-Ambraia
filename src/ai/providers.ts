@@ -51,6 +51,22 @@ export const PRESETS: ProviderPreset[] = [
 		supportsEmbeddings: true,
 	},
 	{
+		id: 'unsloth',
+		name: 'Unsloth',
+		kind: 'openai',
+		baseUrl: 'http://localhost:8888/v1',
+		needsKey: false,
+		local: true,
+		icon: '🦥',
+		hint: tx('Modelli locali veloci e ottimizzati con Unsloth Studio o server locale.'),
+		steps: [
+			tx('Avvia Unsloth Studio o il server locale compatibile OpenAI (porta predefinita 8888, oppure 8000).'),
+			tx('Se usi una porta diversa, aggiorna l’indirizzo qui sotto (es. http://localhost:8000/v1).'),
+			tx('Da un altro dispositivo nella stessa rete usa l’IP del computer al posto di localhost.'),
+		],
+		supportsEmbeddings: true,
+	},
+	{
 		id: 'openai',
 		name: 'OpenAI',
 		kind: 'openai',

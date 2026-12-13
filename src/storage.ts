@@ -17,6 +17,49 @@ const MOVABLE = /^(sync-state.*\.json|ai-index\.json|link\.ambraia)$/;
 
 let pluginDirOf: string | null = null;
 
+/**
+ * Resolves the actual directory where the plugin is installed on disk.
+ * If candidate points to an existing directory containing manifest.json, uses it.
+ * Otherwise, scans `<config>/plugins/` to locate the folder containing this plugin's manifest.json.
+ * Falls back to the canonical `<config>/plugins/${manifestId}`.
+ */
+export async function findPluginDir(app: App, manifestId = 'ambraia', candidate?: string): Promise<string> {
+	const a = app.vault.adapter;
+	if (candidate) {
+		try {
+			if (await a.exists(`${candidate}/manifest.json`)) return candidate;
+		} catch {
+			/* ignore */
+		}
+	}
+	const canonical = `${app.vault.configDir}/plugins/${manifestId}`;
+	try {
+		if (await a.exists(`${canonical}/manifest.json`)) return canonical;
+	} catch {
+		/* ignore */
+	}
+	try {
+		const root = `${app.vault.configDir}/plugins`;
+		if (await a.exists(root)) {
+			const list = await a.list(root);
+			for (const f of list.folders ?? []) {
+				const mPath = `${f}/manifest.json`;
+				if (await a.exists(mPath)) {
+					try {
+						const raw: unknown = JSON.parse(await a.read(mPath));
+						if (raw && typeof raw === 'object' && (raw as { id?: string }).id === manifestId) return f;
+					} catch {
+						/* unreadable */
+					}
+				}
+			}
+		}
+	} catch {
+		/* plugins folder not listable */
+	}
+	return canonical;
+}
+
 /** Called once at start-up with the plugin folder (manifest.dir). */
 export function setPluginDir(dir: string | undefined) {
 	pluginDirOf = dir || null;

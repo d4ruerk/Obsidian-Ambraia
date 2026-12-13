@@ -88,9 +88,17 @@ export class OneDrive implements RemoteAPI {
 
 	async vaultFolders(): Promise<string[]> {
 		const parent = this.folder.split('/').slice(0, -1).join('/');
+		return this.listFolders(parent);
+	}
+
+	async listFolders(parentPath = ''): Promise<string[]> {
+		const norm = parentPath.replace(/^\/+|\/+$/g, '');
 		try {
-			const r = await this.get<{ value?: Item[] }>(parent ? `${API}/root:/${encPath(parent)}:/children?$top=200&$select=id,name,folder` : `${API}/root/children?$top=200&$select=id,name,folder`);
-			return (r.value ?? []).filter((i) => i.folder && i.name).map((i) => (parent ? `${parent}/${i.name}` : i.name!));
+			const r = await this.get<{ value?: Item[] }>(norm ? `${API}/root:/${encPath(norm)}:/children?$top=200&$select=id,name,folder` : `${API}/root/children?$top=200&$select=id,name,folder`);
+			return (r.value ?? [])
+				.filter((i) => i.folder && i.name)
+				.map((i) => (norm ? `${norm}/${i.name}` : i.name!))
+				.sort((a, b) => a.localeCompare(b));
 		} catch {
 			return [];
 		}

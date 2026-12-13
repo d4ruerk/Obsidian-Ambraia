@@ -10,8 +10,9 @@ import { OneDrive } from '../src/sync/providers/onedrive';
 import { PCloud } from '../src/sync/providers/pcloud';
 import { GoogleDrive } from '../src/sync/providers/gdrive';
 import { LocalFolder } from '../src/sync/providers/localFolder';
-import { SecureRemote, writeKeyfile } from '../src/sync/secureRemote';
-import { Cipher, createKeyfile } from '../src/sync/crypto';
+import { EncryptionStateError, VfsRemoteStorage, writeKeyfileV2 } from '../src/sync/secureRemote';
+import { createVaultKeyfileV2, deriveDeviceTag, KeyfileV2 } from '../src/sync/crypto';
+import { VfsSyncEngine } from '../src/sync/vfsEngine';
 import { Cloud, dropboxHttp, gdriveHttp, onedriveHttp, pcloudHttp } from './cloud-fakes';
 import { FakeLocal } from './app-fake';
 import { HttpFn } from '../src/sync/http';
@@ -65,7 +66,7 @@ const BACKENDS: Backend[] = [
 				walk(root, '');
 				return out;
 			};
-			return { client: () => new LocalFolder(base, FOLDER, ['.ambraia-crypt.json']), files };
+			return { client: () => new LocalFolder(base, FOLDER, ['.ambraia-vault.json', '.ambraia-crypt.json']), files };
 		},
 	},
 ];
@@ -74,7 +75,11 @@ class Device {
 	local = new FakeLocal();
 	state: SyncState = emptyState('k');
 	dirty = new Set<string>();
-	constructor(public remote: RemoteAPI) {}
+	constructor(
+		public remote: RemoteAPI | VfsRemoteStorage,
+		private devId = 'dev-a',
+		private dek?: Uint8Array,
+	) {}
 	write(p: string, t: string) {
 		this.local.put(p, t);
 		this.dirty.add(p);
@@ -88,7 +93,13 @@ class Device {
 		this.state.pendingRenames.push({ from: a, to: b });
 	}
 	async sync(full = false) {
-		const r = await new SyncEngine(this.state, this.local, this.remote, { maxFileSize: 1e8 }).run(this.dirty, full);
+		let r;
+		if (this.remote instanceof VfsRemoteStorage && this.dek) {
+			const tag = await deriveDeviceTag(this.dek, this.remote.vaultId, this.devId);
+			r = await new VfsSyncEngine(this.state, this.local, this.remote, this.devId, tag, { maxFileSize: 1e8, conflictMode: 'copy' }).run(this.dirty, full);
+		} else {
+			r = await new SyncEngine(this.state, this.local, this.remote as RemoteAPI, { maxFileSize: 1e8, conflictMode: 'copy' }).run(this.dirty, full);
+		}
 		this.dirty = new Set(r.retry);
 		expect(r.errors).toEqual([]);
 		return r;
@@ -104,19 +115,26 @@ for (const b of BACKENDS) {
 			let env: ReturnType<Backend['make']>;
 			let A: Device;
 			let B: Device;
-			const wrap = async (r: RemoteAPI) => {
-				if (!encrypted) return r;
-				const { keyfile, dek } = await createKeyfile('master key for the tests!', 'aes-gcm', true, 'pbkdf2');
-				const root = (await r.findRoot()) ?? (await r.createRoot());
-				await writeKeyfile(r, root.id, keyfile);
-				(wrap as any).dek = dek;
-				return new SecureRemote(r, new Cipher(dek, 'aes-gcm', true));
+			let kf: KeyfileV2;
+			let dek: Uint8Array;
+			let devSeq = 0;
+			const makeDev = async (first: boolean) => {
+				const r = env.client();
+				if (!encrypted) return new Device(r);
+				if (first) {
+					const created = await createVaultKeyfileV2('master key for the tests!', { kdf: { type: 'argon2id', m: 8192, t: 1, p: 1 } });
+					kf = created.keyfile;
+					dek = created.dek;
+					const root = (await r.findRoot()) ?? (await r.createRoot());
+					await writeKeyfileV2(r, root.id, kf);
+				}
+				return new Device(new VfsRemoteStorage(r, dek, kf, true), `dev-${++devSeq}`, dek);
 			};
-			const second = async () => (encrypted ? new SecureRemote(env.client(), new Cipher((wrap as any).dek, 'aes-gcm', true)) : env.client());
 			beforeEach(async () => {
+				devSeq = 0;
 				env = b.make();
-				A = new Device(await wrap(env.client()));
-				B = new Device(await second());
+				A = await makeDev(true);
+				B = await makeDev(false);
 			});
 
 			it('creates the chosen folder, uploads, downloads and propagates edits', async () => {
@@ -186,13 +204,13 @@ for (const b of BACKENDS) {
 				await A.sync();
 				if (env.cloud) env.cloud.trash(env.cloud.byPath(FOLDER)!);
 				else fs.renameSync(path.join((env.client() as any).rootAbs), (env.client() as any).rootAbs + '-moved');
-				await expect(new SyncEngine(A.state, A.local, A.remote, { maxFileSize: 1e8 }).run(new Set(), true)).rejects.toBeInstanceOf(RootMissingError);
+				await expect(A.sync(true)).rejects.toBeInstanceOf(encrypted ? EncryptionStateError : RootMissingError);
 				expect(A.local.get('a.md')).toBe('1');
 			});
 
 			for (const seed0 of (process.env.SEEDS ?? '7,42,1234').split(',').map(Number))
 			it(`random edits on three devices converge (seed ${seed0})`, async () => {
-				const C = new Device(await second());
+				const C = await makeDev(false);
 				let seed = seed0;
 				const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
 				const devs = [A, B, C];
@@ -253,6 +271,30 @@ describe('vault folders', () => {
 		expect((await d.findRoot())!.id).toBe(v.id);
 		expect(v.parent).toBe(p1.id);
 		expect(cloud.alive(p2)).toBe(false);
+	});
+
+	it('Google Drive finds and reuses existing folder hierarchy even if without appProperties, avoiding duplicate folders', async () => {
+		const cloud = new Cloud(false);
+		const http = gdriveHttp(cloud);
+		const extra = cloud.add('ROOT', 'EXTRA', true);
+		const obsidian = cloud.add(extra.id, 'Obsidian', true);
+		const gd = new GoogleDrive(http, token, 'EXTRA/Obsidian', 0);
+		const found = await gd.findRoot();
+		expect(found).not.toBeNull();
+		expect(found!.id).toBe(obsidian.id);
+
+		const created = await gd.createRoot();
+		expect(created.id).toBe(obsidian.id);
+		const obsFolders = [...cloud.nodes.values()].filter((n) => n.parent === extra.id && n.name === 'Obsidian' && cloud.alive(n));
+		expect(obsFolders.length).toBe(1);
+
+		const gdDev = new GoogleDrive(http, token, 'EXTRA/Obsidian/.ambraia/devices', 0);
+		const devRoot = await gdDev.createRoot();
+		expect(devRoot).toBeDefined();
+		const ambraiaFolder = [...cloud.nodes.values()].find((n) => n.id === devRoot.parentId);
+		expect(ambraiaFolder?.parent).toBe(obsidian.id);
+		const obsFoldersAfter = [...cloud.nodes.values()].filter((n) => n.parent === extra.id && n.name === 'Obsidian' && cloud.alive(n));
+		expect(obsFoldersAfter.length).toBe(1);
 	});
 });
 

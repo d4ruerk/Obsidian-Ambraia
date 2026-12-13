@@ -1,10 +1,10 @@
 # Third-party notices
 
-Ambraia's `main.js` and the reading page of shared links (`docs/share/viewer.js`) bundle parts of the following open-source libraries. No fonts are bundled. The only bundled images are the small cover previews and the service logos described below.
+Ambraia's `main.js`, the reading page of shared links (`docs/share/viewer.js`), and the pairing launcher (`docs/pair/pair.js`) bundle parts of the following open-source libraries. Ambraia itself is licensed under the GNU General Public License v3.0 (GPL-3.0). No photos or fonts are bundled. Emojis are standard Unicode text characters rendered by your OS. The only bundled vector marks are the minimal service icons described below.
 
 ## @noble/ciphers and @noble/hashes
 
-Used for end-to-end encryption (AES-GCM, XChaCha20-Poly1305, AES-CTR + HMAC) and key derivation (Argon2id, HKDF).
+Used for end-to-end encryption v2 (`XChaCha20-Poly1305` with key commitment, `ABX2` binary format, Padmé padding), key derivation & authentication (`Argon2id` 64 MiB, `HKDF-SHA-512`, `HMAC-SHA-512` / `HMAC-SHA-256`), and read-only legacy v1 vault migration (`AES-GCM`, `AES-CTR + HMAC`, `PBKDF2`).
 
 ```
 The MIT License (MIT)
@@ -32,10 +32,10 @@ THE SOFTWARE.
 
 Interface icons are drawn by Obsidian itself (Lucide icon set, ISC licence, shipped with Obsidian).
 
+## Emojis
+
+Emojis in the icon picker (`src/ui/emoji.ts`) are stored exclusively as standard Unicode text code points with Italian/English search keywords. No emoji artwork, SVGs or fonts are bundled: your operating system renders them natively.
+
 ## Simple Icons (service logos)
 
 The SVG paths of a few service logos (Google Drive, Dropbox, MEGA, Proton, Anthropic, Google Gemini, Mistral AI, Ollama, LM Studio, OpenRouter, DeepSeek) come from [Simple Icons](https://github.com/simple-icons/simple-icons) v16, released under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). CC0 covers the drawings only: the logos remain trademarks of their owners, are used only to identify the corresponding service and do not imply endorsement. All marks are drawn in a single colour inside Ambraia's own badge. Microsoft OneDrive and pCloud are shown with generic cloud glyphs drawn for Ambraia (a plain cloud and a cloud with a "p"): they are not the official logos of those services.
-
-## Cover photos (Unsplash, via Lorem Picsum)
-
-The cover gallery bundles small previews (168×56 px, WebP) of 142 photographs published on [Unsplash](https://unsplash.com) and served by [Lorem Picsum](https://picsum.photos). The full photo is downloaded from picsum.photos only when the user picks it. The photos are used under the [Unsplash License](https://unsplash.com/license): they can be used for free, for commercial and non-commercial purposes, without permission; the licence does not allow compiling them to replicate a similar or competing service. The photographer's name is shown in the gallery. Unsplash and Lorem Picsum are not affiliated with Ambraia.

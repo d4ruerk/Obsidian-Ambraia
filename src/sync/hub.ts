@@ -8,7 +8,7 @@ import type { Credentials, ProviderId, Remote } from './providers';
 import type { SyncReport } from './types';
 import { WrongKeyError } from './crypto';
 import { isDesktopFs } from './providers/localFolder';
-import { LogModal, UnlockModal } from './modals';
+import { LogModal, PairRedeemModal, UnlockModal } from './modals';
 import { cleanPath } from './http';
 import { tx } from '../i18n';
 import { Alerts } from './health';
@@ -26,18 +26,34 @@ export const makeTarget = (provider: ProviderId, folder = '', id = newTargetId()
 	provider,
 	folder,
 	enabled: false,
-	encrypt: false,
-	alg: 'aes-gcm',
-	names: true,
+	protected: false,
+	protectedLocked: false,
 	remember: true,
 	sharedKey: true,
 });
 
+/** Anti-echo guard preventing vault write events from triggering ping-pong re-uploads. */
+export class WriteGuard {
+	private expected = new Map<string, { managerId: string; sha256: string; until: number }>();
+
+	expect(path: string, sha256: string, managerId: string, ttlMs = 5000) {
+		this.expected.set(path, { managerId, sha256, until: Date.now() + ttlMs });
+	}
+
+	inspect(path: string, managerId: string): { isEcho: boolean; sha256?: string } {
+		const e = this.expected.get(path);
+		if (!e) return { isEcho: false };
+		if (Date.now() > e.until) {
+			this.expected.delete(path);
+			return { isEcho: false };
+		}
+		return { isEcho: e.managerId === managerId, sha256: e.sha256 };
+	}
+}
+
 /**
- * Coordinates every cloud service the vault is synced with. Each service has its own
- * SyncManager (credentials, state, key); the vault is the hub: a change downloaded from one
- * service is uploaded to the others. Cycles never run in parallel, so services never race
- * on the same local file.
+ * Coordinates every cloud service the vault is synced with. Each service runs its network
+ * I/O concurrently while short local filesystem mutations share `withVaultLock()`.
  */
 export class SyncHub {
 	managers: SyncManager[] = [];
@@ -48,11 +64,12 @@ export class SyncHub {
 	deviceList = true;
 	private statusEl: HTMLElement | null = null;
 	private listeners: (() => void)[] = [];
-	private chain: Promise<unknown> = Promise.resolve();
+	private vaultChain: Promise<unknown> = Promise.resolve();
 	private unlockQueue: SyncManager[] = [];
 	private unlockOpen = false;
 	private reloadNotice: Notice | null = null;
 	private ready = false;
+	readonly writeGuard = new WriteGuard();
 	/** Deduplicated notices about broken / full / throttled services. */
 	readonly alerts: Alerts;
 	/** Last-synced text of notes (common ancestor for merges), shared by all services. */
@@ -77,10 +94,16 @@ export class SyncHub {
 
 	private localOptions() {
 		const s = this.plugin.settings;
+		const tplPlugin = (this.app as unknown as { internalPlugins?: { plugins?: { templates?: { instance?: { options?: { folder?: string } } } } } }).internalPlugins?.plugins?.templates;
+		const templatesFolder = String(tplPlugin?.instance?.options?.folder ?? '').trim();
 		return {
 			configSettings: s.syncConfigSettings,
 			configAppearance: s.syncConfigAppearance,
 			configPlugins: s.syncConfigPlugins,
+			syncNotes: s.syncNotes !== false,
+			syncTemplates: s.syncTemplates !== false,
+			excludedNotes: Array.isArray(s.syncExcludedNotes) ? s.syncExcludedNotes : [],
+			templatesFolder,
 			ignorePatterns: s.ignorePatterns,
 			pluginDir: this.pluginDir,
 		};
@@ -119,14 +142,19 @@ export class SyncHub {
 	/** Drops stored ancestors that no service needs anymore. */
 	async gcBases(force = false) {
 		const keep = new Set<string>();
-		for (const m of this.managers) for (const b of Object.values(m.state.base)) if (b.md5) keep.add(b.md5);
+		for (const m of this.managers) {
+			for (const b of Object.values(m.state.base)) {
+				if (b.md5) keep.add(b.md5);
+				if (b.sha256) keep.add(b.sha256);
+			}
+		}
 		await this.bases.gc(keep, force);
 	}
 
-	/** Runs sync cycles one at a time across all services. */
-	serial<T>(fn: () => Promise<T>): Promise<T> {
-		const run = this.chain.then(fn, fn);
-		this.chain = run.catch(() => undefined);
+	/** Short mutex protecting only local filesystem writes so cloud network phases run in parallel. */
+	withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
+		const run = this.vaultChain.then(fn, fn);
+		this.vaultChain = run.catch(() => undefined);
 		return run;
 	}
 
@@ -149,6 +177,10 @@ export class SyncHub {
 			// MEGA / Proton Drive work only on computers: phones simply skip them
 			if (!(await m.init()) && t.enabled && !(m.isFolderProvider && !isDesktopFs())) missing = true;
 		}
+		// Ensure default legacy localStorage secrets are purged even on unconfigured vaults
+		if (this.managers.length === 0) {
+			this.draft('gdrive').cleanupLegacyLocalSecrets();
+		}
 		// link files of older versions carried account access: never needed anymore
 		void this.removeHandoff();
 		this.emit();
@@ -162,10 +194,32 @@ export class SyncHub {
 		const each = (fn: (m: SyncManager) => void) => {
 			for (const m of this.managers) fn(m);
 		};
-		p.registerEvent(v.on('create', (f) => each((m) => m.onLocal(f.path))));
-		p.registerEvent(v.on('modify', (f) => each((m) => m.onLocal(f.path))));
-		p.registerEvent(v.on('delete', (f) => each((m) => m.onDelete(f))));
-		p.registerEvent(v.on('rename', (f, old) => each((m) => m.onRename(f, old))));
+		const onWrite = (path: string) => {
+			for (const m of this.managers) {
+				const g = this.writeGuard.inspect(path, m.id);
+				if (g.isEcho) continue;
+				if (g.sha256 && m.state.base[path]?.sha256 === g.sha256) continue;
+				m.onLocal(path);
+			}
+		};
+		p.registerEvent(v.on('create', (f) => onWrite(f.path)));
+		p.registerEvent(v.on('modify', (f) => onWrite(f.path)));
+		p.registerEvent(
+			v.on('delete', (f) => {
+				for (const m of this.managers) {
+					if (this.writeGuard.inspect(f.path, m.id).isEcho) continue;
+					m.onDelete(f);
+				}
+			}),
+		);
+		p.registerEvent(
+			v.on('rename', (f, old) => {
+				for (const m of this.managers) {
+					if (this.writeGuard.inspect(f.path, m.id).isEcho) continue;
+					m.onRename(f, old);
+				}
+			}),
+		);
 		const wake = () => each((m) => m.wake());
 		p.registerDomEvent(window, 'focus', wake);
 		p.registerDomEvent(window, 'online', wake);
@@ -215,6 +269,7 @@ export class SyncHub {
 	/** Adds a configured draft to the services. */
 	async adopt(m: SyncManager) {
 		if (this.managers.includes(m)) return;
+		m.cleanupLegacyLocalSecrets();
 		if (!this.settings.syncTargets.includes(m.t)) this.settings.syncTargets.push(m.t);
 		this.managers.push(m);
 		await this.plugin.saveSettings();
@@ -241,12 +296,20 @@ export class SyncHub {
 
 	// ------------------------------------------------------------ fan-out between services
 
-	/** A service changed local files: the other services upload them as well. */
+	/** A service changed local files: other services upload only paths whose hash differs. */
 	localChanged(from: SyncManager, r: SyncReport) {
 		const paths = [...r.downloaded.map((p) => p.replace(/\/$/, '')), ...r.deletedLocal];
 		const renamed = r.renamedLocal.length > 0;
 		if (!paths.length && !renamed) return;
-		for (const m of this.managers) if (m !== from) m.markDirty(paths, renamed);
+		for (const m of this.managers) {
+			if (m === from) continue;
+			const filtered = paths.filter((p) => {
+				const fromSha = from.state.base[p]?.sha256;
+				const toSha = m.state.base[p]?.sha256;
+				return !(fromSha && toSha && fromSha === toSha);
+			});
+			if (filtered.length || renamed) m.markDirty(filtered, renamed);
+		}
 	}
 
 	private tidied = false;
@@ -287,7 +350,7 @@ export class SyncHub {
 			new Notice(tx('Ambraia: collega prima un servizio cloud dalle impostazioni.'));
 			return;
 		}
-		for (const m of this.managers) if (m.connected) await m.syncNow(true);
+		await Promise.all(this.managers.filter((m) => m.connected).map((m) => m.syncNow(true)));
 	}
 
 	async pauseAll() {
@@ -309,9 +372,9 @@ export class SyncHub {
 
 	// ------------------------------------------------------------ master keys
 
-	/** Encrypted services that share the master key (optionally excluding one). */
+	/** Protected services that share the master key (optionally excluding one). */
 	sharedPeers(except?: SyncManager) {
-		return this.managers.filter((m) => m !== except && m.t.encrypt && m.t.sharedKey && m.connected);
+		return this.managers.filter((m) => m !== except && m.t.protected && m.t.sharedKey && m.connected);
 	}
 
 	/** Checks a password against the shared master key. Returns false when there is nothing to compare with. */
@@ -421,6 +484,12 @@ export class SyncHub {
 		} finally {
 			this.executing = false;
 		}
+	}
+
+	/** Handles `obsidian://ambraia-pair?payload=...` from the 5-minute pairing link. */
+	async handlePairUri(params: Record<string, string>) {
+		const payload = (params?.payload ?? '').trim();
+		new PairRedeemModal(this.app, this, payload).open();
 	}
 
 	/** Service of a link code that this device knows but has not connected yet. */

@@ -534,7 +534,10 @@ export function gdriveHttp(c: Cloud): HttpFn {
 			if (!n) return err(404, 'File not found');
 			const b = JSON.parse(r.body as string);
 			if (b.trashed) c.trash(n);
-			else c.move(n, p.get('addParents') ? pid(p.get('addParents')!) : n.parent!, b.name ?? n.name);
+			else {
+				if (b.appProperties) n.props = { ...n.props, ...b.appProperties };
+				c.move(n, p.get('addParents') ? pid(p.get('addParents')!) : n.parent!, b.name ?? n.name);
+			}
 			return respond(200, file(n));
 		}
 		if (r.method === 'GET' && (m = /^\/drive\/v3\/files\/(.+)$/.exec(path)) && p.get('alt') === 'media') {

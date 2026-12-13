@@ -22,6 +22,7 @@ import { AiManager } from './ai/manager';
 import { SAMPLE_PROMPT } from './ai/prompts';
 import { AiSetupModal } from './ai/setupModal';
 import { CalendarIndex, createPeriodic, dailyConfig, DatedTask, findPeriodic, weeklyConfig } from './calendar/dates';
+import { CalendarStore } from './calendar/store';
 import { CALENDAR_VIEW, CalendarView } from './calendar/view';
 import { moment, Moment } from './ui/util';
 import { DbHost, DbRenderer } from './db/view';
@@ -40,10 +41,10 @@ import { createFromTemplate, insertTemplate, TemplatePicker } from './templates'
 import { PageHeaders } from './ui/header';
 import { availablePath, folderNoteFor, ownIconFor, sanitizeFileName } from './ui/util';
 import { MentionSuggest } from './editor/mentions';
-import { linkIconExtension, linkIconPostProcessor } from './editor/linkIcons';
+import { calloutLivePreviewExtension, calloutPostProcessor, linkIconExtension, linkIconPostProcessor } from './editor/linkIcons';
 import { ShortcutsModal, shortcutsExtension } from './editor/shortcuts';
 import { CanvasTools } from './canvas';
-import { dropBackup, legacyDir, migrateState, readBackup, sparse, stateDir } from './storage';
+import { dropBackup, findPluginDir, legacyDir, migrateState, readBackup, sparse, stateDir } from './storage';
 import { ensureFolderFor, PROJECT_SAMPLE } from './ai/local';
 import { Maintenance } from './maintenance';
 import { compactNoteMenu, orderEditorMenu } from './ui/noteMenu';
@@ -51,7 +52,6 @@ import { isRtl, setLanguage, tx } from './i18n';
 import { afterUnload } from './lifecycle';
 import { RibbonTools } from './ui/ribbon';
 import { PROVIDER_IDS, ProviderId } from './sync/providers';
-import { Alg, ALGS } from './sync/crypto';
 import { SharingFeature } from './share/feature';
 
 export const DATABASE_VIEW = 'ambraia-database';
@@ -170,6 +170,7 @@ export default class AmbraiaPlugin extends Plugin {
 	private imageTools!: ImageClickTools;
 	canvas!: CanvasTools;
 	ai!: AiManager;
+	calendarStore!: CalendarStore;
 	calendarIndex!: CalendarIndex;
 	/** Last focused Markdown editor (the chat inserts answers there). */
 	lastMarkdownView: MarkdownView | null = null;
@@ -183,9 +184,11 @@ export default class AmbraiaPlugin extends Plugin {
 	installedOnDisk = false;
 
 	async onload() {
+		const resolvedDir = await findPluginDir(this.app, this.manifest.id, this.manifest.dir);
+		this.manifest.dir = resolvedDir;
 		const dir = this.manifest.dir;
 		this.installedOnDisk = !!dir && (await this.app.vault.adapter.exists(`${dir}/manifest.json`).catch(() => false));
-		await migrateState(this.app, this.manifest.dir);
+		await migrateState(this.app, dir);
 		await this.loadSettings();
 		setLanguage(this.settings.language);
 		this.applyBodyClasses();
@@ -203,6 +206,8 @@ export default class AmbraiaPlugin extends Plugin {
 		// ----- AI assistant and calendar
 		this.ai = new AiManager(this);
 		this.ai.load();
+		this.calendarStore = new CalendarStore(this.app, this);
+		await this.calendarStore.load();
 		this.calendarIndex = new CalendarIndex(this.app, () => this.settings);
 		this.registerView(AI_CHAT_VIEW, (leaf) => new AiChatView(leaf, this));
 		this.registerView(CALENDAR_VIEW, (leaf) => new CalendarView(leaf, this));
@@ -243,8 +248,9 @@ export default class AmbraiaPlugin extends Plugin {
 		// ----- Editor tools
 		this.registerEditorSuggest(new SlashSuggest(this));
 		this.registerEditorSuggest(new MentionSuggest(this));
-		this.registerEditorExtension([selectionToolbar(this), linkIconExtension(this), shortcutsExtension(this)]);
+		this.registerEditorExtension([selectionToolbar(this), linkIconExtension(this), shortcutsExtension(this), calloutLivePreviewExtension()]);
 		this.registerMarkdownPostProcessor(linkIconPostProcessor(this));
+		this.registerMarkdownPostProcessor(calloutPostProcessor());
 		this.readingBar = new ReadingSelectionBar(this);
 		this.readingBar.load();
 		this.imageTools = new ImageClickTools(this);
@@ -268,6 +274,9 @@ export default class AmbraiaPlugin extends Plugin {
 		this.addSettingTab(new AmbraiaSettingTab(this.app, this));
 		this.registerCommands();
 		this.shares.registerCommands();
+		this.registerObsidianProtocolHandler?.('ambraia-pair', (params) => {
+			void this.sync.handlePairUri(params);
+		});
 		this.maintenance = new Maintenance(this);
 
 		this.app.workspace.onLayoutReady(async () => {
@@ -357,13 +366,14 @@ export default class AmbraiaPlugin extends Plugin {
 			stored = (await readBackup(this.app));
 			restored = !!stored;
 		}
-		const data = (stored ?? {});
+		const data = (stored ?? {}) as Partial<AmbraiaSettings>;
 		this.settings = { ...DEFAULT_SETTINGS, ...data };
 		for (const k of Object.keys(this.settings)) if (!(k in DEFAULT_SETTINGS) && k !== 'aiKeysFallback' && k !== 'credentialsFallback' && !k.startsWith('sync')) delete (this.settings as unknown as Record<string, unknown>)[k];
 		// defensive copies of nested defaults
 		this.settings.pinned = Array.isArray(data.pinned) ? data.pinned : [];
 		this.settings.spaces = Array.isArray(data.spaces) ? data.spaces : [];
 		this.settings.expanded = Array.isArray(data.expanded) ? data.expanded : [];
+		this.settings.syncExcludedNotes = Array.isArray(data.syncExcludedNotes) ? data.syncExcludedNotes.filter((x) => typeof x === 'string' && x.length > 0) : [];
 		this.settings.ribbonCustom = Array.isArray(data.ribbonCustom) ? data.ribbonCustom.filter((c) => c && typeof c.command === 'string' && typeof c.id === 'string').map((c) => ({ ...c, icon: c.icon || 'terminal-square', label: c.label || c.command })) : [];
 		this.settings.icons = data.icons && typeof data.icons === 'object' ? data.icons : {};
 		this.settings.folderViews = data.folderViews && typeof data.folderViews === 'object' ? data.folderViews : {};
@@ -387,7 +397,8 @@ export default class AmbraiaPlugin extends Plugin {
 		}
 		delete this.settings.aiKeysFallback;
 		delete (this.settings as { credentialsFallback?: string }).credentialsFallback;
-		if (this.settings.syncKdf !== 'pbkdf2') this.settings.syncKdf = 'argon2id';
+		// KDF is unified on Argon2id in v2; strip any legacy syncKdf property
+		delete (this.settings as unknown as Record<string, unknown>).syncKdf;
 		// a font option of 1.x/2.x is now "Standard" (system fonts only)
 		if (!['standard', 'serif', 'mono'].includes(this.settings.font)) this.settings.font = 'standard';
 		delete (this.settings as unknown as Record<string, unknown>).showProperties;
@@ -414,7 +425,15 @@ export default class AmbraiaPlugin extends Plugin {
 		const ok = (t: Partial<SyncTarget> | null): t is SyncTarget => !!t && typeof t.id === 'string' && PROVIDER_IDS.includes(t.provider as ProviderId);
 		let changed = false;
 		if (Array.isArray(data.syncTargets)) {
-			this.settings.syncTargets = (data.syncTargets as SyncTarget[]).filter(ok).map((t) => ({ ...makeTarget(t.provider, '', t.id), ...t, alg: ALGS.includes(t.alg) ? t.alg : 'aes-gcm' }));
+			this.settings.syncTargets = (data.syncTargets as SyncTarget[]).filter(ok).map((t) => {
+				const merged = { ...makeTarget(t.provider, '', t.id), ...t };
+				// Transparently ratchet legacy v1.1.0 `encrypt: true` targets to protected v2
+				if (t.encrypt && !t.protected) {
+					merged.protected = true;
+					merged.protectedLocked = true;
+				}
+				return merged;
+			});
 		} else {
 			this.settings.syncTargets = [];
 			let hasCreds = false;
@@ -429,9 +448,8 @@ export default class AmbraiaPlugin extends Plugin {
 				const folder = typeof data.syncFolder === 'string' ? data.syncFolder : data.syncEnabled || data.vaultKey ? (typeof data.vaultKey === 'string' && data.vaultKey ? data.vaultKey : this.app.vault.getName()).trim() : '';
 				const t = makeTarget(provider, folder, 'main');
 				t.enabled = !!data.syncEnabled;
-				t.encrypt = !!data.syncEncrypt;
-				t.alg = ALGS.includes(data.syncAlg as Alg) ? (data.syncAlg as Alg) : 'aes-gcm';
-				t.names = data.syncEncryptNames !== false;
+				t.protected = !!data.syncEncrypt;
+				t.protectedLocked = !!data.syncEncrypt;
 				t.remember = data.syncRememberKey !== false;
 				this.settings.syncTargets.push(t);
 				changed = true;
@@ -568,7 +586,7 @@ export default class AmbraiaPlugin extends Plugin {
 		const s = this.settings;
 		const b = document.body;
 		b.removeClasses(this.bodyClasses());
-		if (s.notionTheme) b.addClass('ambraia-theme');
+		if (s.ambraiaTheme) b.addClass('ambraia-theme');
 		b.addClass(`ambraia-font-${s.font}`);
 		if (s.contentWidth !== 'normal') b.addClass(`ambraia-width-${s.contentWidth}`);
 		if (s.minimalUI) b.addClass('ambraia-minimal');

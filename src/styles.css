@@ -117,7 +117,7 @@ body.ambraia-theme .markdown-rendered pre, body.ambraia-theme .HyperMD-codeblock
 body.ambraia-theme .markdown-rendered hr { border-color: var(--ob-border); }
 body.ambraia-theme .markdown-rendered table { border-collapse: collapse; }
 body.ambraia-theme .markdown-rendered th { font-weight: 500; color: var(--text-muted); }
-body.ambraia-theme .callout { border-radius: 4px; border: none; padding: 16px 16px 16px 12px; mix-blend-mode: normal; background: var(--ob-gray-bg); }
+body.ambraia-theme .callout { border-radius: 10px; border: 1px solid var(--background-modifier-border); border-left: 4px solid var(--callout-color, var(--interactive-accent)); padding: 12px 16px 12px 14px; mix-blend-mode: normal; background: var(--ob-gray-bg); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03); margin: 12px 0; }
 body.ambraia-theme .callout[data-callout='note'], body.ambraia-theme .callout[data-callout='info'] { background: var(--ob-blue-bg); }
 body.ambraia-theme .callout[data-callout='tip'], body.ambraia-theme .callout[data-callout='success'] { background: var(--ob-green-bg); }
 body.ambraia-theme .callout[data-callout='warning'] { background: var(--ob-yellow-bg); }
@@ -140,17 +140,26 @@ body.ambraia-theme .markdown-rendered .task-list-item.is-checked, body.ambraia-t
    themes and mobile layouts keep working. Turn it off to get Obsidian's look back.
    ========================================================================= */
 body.ambraia-minimal {
-	--obn-radius: 8px;
-	--obn-radius-s: 6px;
+	--obn-radius: 6px;
+	--obn-radius-s: 4px;
 	--obn-ease: 120ms ease;
-	--obn-surface: var(--background-primary);
-	--obn-side: var(--background-secondary);
-	--obn-line: var(--ob-border);
-	--obn-hover: var(--ob-hover);
-	--obn-active: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
-	--obn-ring: 0 0 0 3px color-mix(in srgb, var(--interactive-accent) 22%, transparent);
+	--obn-surface: #ffffff;
+	--obn-side: #f7f7f5;
+	--obn-line: rgba(55, 53, 47, 0.09);
+	--obn-hover: rgba(55, 53, 47, 0.08);
+	--obn-active: rgba(55, 53, 47, 0.08);
+	--obn-ring: 0 0 0 2px rgba(35, 131, 226, 0.35);
 	--obn-float: 0 1px 2px rgba(15, 15, 15, 0.06), 0 8px 24px rgba(15, 15, 15, 0.1);
-	--tab-container-background: var(--obn-surface);
+	--background-primary: #ffffff;
+	--background-secondary: #f7f7f5;
+	--background-secondary-alt: #f7f7f5;
+	--background-modifier-hover: rgba(55, 53, 47, 0.08);
+	--background-modifier-border: rgba(55, 53, 47, 0.09);
+	--text-normal: #37352f;
+	--text-muted: #787774;
+	--text-faint: #9b9a97;
+	--interactive-accent: #2383e2;
+	--tab-container-background: transparent;
 	--titlebar-background: var(--obn-side);
 	--titlebar-background-focused: var(--obn-side);
 	--tab-stacked-header-width: 36px;
@@ -159,112 +168,682 @@ body.ambraia-minimal {
 	--tab-outline-color: transparent;
 	--tab-divider-color: transparent;
 	--ribbon-background: var(--obn-side);
-	--ribbon-background-collapsed: var(--obn-surface);
+	--ribbon-background-collapsed: var(--obn-side);
 	--status-bar-border-width: 0;
-	--scrollbar-width: 8px;
+	--scrollbar-width: 6px;
 	--input-radius: var(--obn-radius-s);
 	--button-radius: var(--obn-radius-s);
-	--modal-radius: 14px;
-	--menu-radius: 10px;
-	--nav-item-padding: 4px 8px 4px 24px;
+	--modal-radius: 10px;
+	--menu-radius: 6px;
+	--nav-item-padding: 0 8px 0 20px;
 	--nav-item-border-radius: var(--obn-radius-s);
 	--nav-item-background-active: var(--obn-active);
 	--nav-item-color-active: var(--text-normal);
 	--nav-item-weight-active: 500;
-	--icon-opacity: 0.7;
+	--icon-opacity: 0.65;
 	--icon-opacity-hover: 1;
+	--font-text: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, 'Apple Color Emoji', Arial, sans-serif, 'Segoe UI Emoji', 'Segoe UI Symbol';
+	--font-interface: var(--font-text);
+	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
 }
 body.ambraia-minimal.theme-dark {
-	--obn-float: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 28px rgba(0, 0, 0, 0.45);
-	--obn-active: color-mix(in srgb, var(--interactive-accent) 20%, transparent);
+	--obn-surface: #18191b;
+	--obn-side: #1f2227;
+	--obn-line: rgba(255, 255, 255, 0.12);
+	--obn-hover: rgba(255, 255, 255, 0.07);
+	--obn-active: rgba(255, 255, 255, 0.11);
+	--obn-ring: 0 0 0 2px rgba(35, 131, 226, 0.5);
+	--obn-float: 0 1px 3px rgba(0, 0, 0, 0.35), 0 10px 28px rgba(0, 0, 0, 0.5);
+	--background-primary: #18191b;
+	--background-primary-alt: #1f2227;
+	--background-secondary: #22252b;
+	--background-secondary-alt: #292d35;
+	--background-modifier-hover: rgba(255, 255, 255, 0.075);
+	--background-modifier-border: rgba(255, 255, 255, 0.13);
+	--text-normal: #e6edf3;
+	--text-muted: #959da5;
+	--text-faint: #6e7681;
+	--titlebar-background: var(--obn-side);
+	--titlebar-background-focused: var(--obn-side);
+	--tab-container-background: transparent;
+	--ribbon-background: var(--obn-side);
+	--ribbon-background-collapsed: var(--obn-side);
 }
 
-/* ---- sidebars: soft surface, one hairline towards the page */
-body.ambraia-minimal .workspace-split.mod-left-split, body.ambraia-minimal .workspace-split.mod-right-split { background: var(--obn-side); border: none; }
+/* ---- sidebars: soft refined surface, seamless ribbon integration */
+body.ambraia-minimal .workspace-split.mod-left-split,
+body.ambraia-minimal .workspace-split.mod-right-split {
+	background: var(--obn-side) !important;
+	border: none !important;
+}
 body.ambraia-minimal .workspace-split.mod-left-split > .workspace-leaf-resize-handle,
-body.ambraia-minimal .workspace-split.mod-right-split > .workspace-leaf-resize-handle { border-color: var(--obn-line); transition: border-color var(--obn-ease); }
-body.ambraia-minimal .workspace-leaf-resize-handle:hover { border-color: var(--interactive-accent) !important; }
-body.ambraia-minimal .workspace-split.mod-root .workspace-leaf-resize-handle { border-color: var(--obn-line); }
-body.ambraia-minimal .mod-left-split .workspace-tab-header-container, body.ambraia-minimal .mod-right-split .workspace-tab-header-container { background: var(--obn-side); border-bottom: none; }
-body.ambraia-minimal .workspace-ribbon { border: none; background: var(--obn-side); }
-body.ambraia-minimal .workspace-ribbon.mod-left { border-inline-end: 1px solid var(--obn-line); }
-body.ambraia-minimal .side-dock-ribbon-action { border-radius: var(--obn-radius-s); color: var(--text-muted); transition: background var(--obn-ease), color var(--obn-ease); }
-body.ambraia-minimal .side-dock-ribbon-action:hover { background: var(--obn-hover); color: var(--text-normal); }
+body.ambraia-minimal .workspace-split.mod-right-split > .workspace-leaf-resize-handle {
+	border-color: var(--obn-line);
+	transition: border-color var(--obn-ease);
+}
+body.ambraia-minimal .workspace-leaf-resize-handle:hover {
+	border-color: var(--obn-line) !important;
+}
+body.ambraia-minimal .workspace-split.mod-root .workspace-leaf-resize-handle {
+	border-color: var(--obn-line);
+}
+body.ambraia-minimal .mod-left-split .workspace-tab-header-container,
+body.ambraia-minimal .mod-right-split .workspace-tab-header-container {
+	background: var(--obn-side);
+	border-bottom: none;
+}
+body.ambraia-minimal .workspace-ribbon {
+	border: none !important;
+	background: var(--obn-side) !important;
+}
+body.ambraia-minimal .workspace-ribbon.mod-left {
+	border-inline-end: none !important;
+	border-right: none !important;
+	width: 38px;
+}
+body.ambraia-minimal .side-dock-ribbon-action {
+	border-radius: var(--obn-radius-s);
+	width: 28px;
+	height: 28px;
+	color: var(--text-muted);
+	transition: background var(--obn-ease), color var(--obn-ease);
+}
+body.ambraia-minimal .side-dock-ribbon-action:hover {
+	background: var(--obn-hover);
+	color: var(--text-normal);
+}
 
-/* ---- file explorer: airy rows, rounded selection, quiet icons */
+/* ---- file explorer: compact airy rows, neutral selection */
 body.ambraia-minimal .nav-header { padding: 8px 8px 6px; }
 body.ambraia-minimal .nav-buttons-container { gap: 2px; justify-content: flex-start; padding: 0 2px; }
-body.ambraia-minimal .nav-buttons-container .clickable-icon { border-radius: var(--obn-radius-s); padding: 5px; color: var(--text-muted); transition: background var(--obn-ease), color var(--obn-ease); }
+body.ambraia-minimal .nav-buttons-container .clickable-icon {
+	border-radius: var(--obn-radius-s);
+	width: 26px; height: 26px; padding: 4px;
+	color: var(--text-muted);
+	transition: background var(--obn-ease), color var(--obn-ease);
+}
 body.ambraia-minimal .nav-buttons-container .clickable-icon:hover { background: var(--obn-hover); color: var(--text-normal); }
-body.ambraia-minimal .nav-buttons-container .clickable-icon.is-active { background: var(--obn-active); color: var(--interactive-accent); }
-body.ambraia-minimal .nav-files-container { padding: 2px 6px 24px; }
-body.ambraia-minimal .tree-item-self { border-radius: var(--obn-radius-s); padding-top: 4px; padding-bottom: 4px; margin-bottom: 1px; transition: background var(--obn-ease); }
+body.ambraia-minimal .nav-buttons-container .clickable-icon.is-active { background: var(--obn-active); color: var(--text-normal); }
+body.ambraia-minimal .nav-files-container { padding: 4px 12px 24px 12px; }
+body.ambraia-minimal .tree-item-self {
+	border-radius: var(--obn-radius-s);
+	height: 28px; min-height: 28px; line-height: 28px;
+	padding-top: 0;
+	padding-bottom: 0;
+	padding-inline-start: 6px;
+	padding-inline-end: 6px;
+	margin: 1px 0;
+	color: var(--text-normal);
+	font-size: 14px;
+	font-weight: 400;
+	transition: background var(--obn-ease);
+	overflow: visible;
+}
 body.ambraia-minimal .tree-item-self:hover { background: var(--obn-hover); }
-body.ambraia-minimal .tree-item-self.is-active, body.ambraia-minimal .tree-item-self.has-focus.is-active { background: var(--obn-active); font-weight: 500; }
-body.ambraia-minimal .tree-item-self.has-focus:not(.is-active) { box-shadow: 0 0 0 1px var(--obn-line); }
-body.ambraia-minimal .tree-item-icon.collapse-icon { color: var(--text-faint); }
+body.ambraia-minimal .tree-item-self.is-active,
+body.ambraia-minimal .tree-item-self.has-focus.is-active {
+	background: var(--obn-active) !important;
+	color: var(--text-normal) !important;
+	font-weight: 500;
+	box-shadow: none !important;
+}
+body.ambraia-minimal .tree-item-self.has-focus:not(.is-active) { box-shadow: none; background: var(--obn-hover); }
+body.ambraia-minimal .tree-item-self,
+body.ambraia-theme .tree-item-self,
+.nav-files-container .tree-item-self {
+	display: flex !important;
+	align-items: center !important;
+	position: relative !important;
+}
+body.ambraia-minimal .tree-item-icon.collapse-icon,
+body.ambraia-theme .tree-item-icon.collapse-icon,
+.nav-folder-collapse-indicator,
+.nav-file-collapse-indicator,
+.tree-item-icon.collapse-icon {
+	position: relative !important;
+	top: 0 !important;
+	bottom: 0 !important;
+	left: 0 !important;
+	right: auto !important;
+	width: 18px !important;
+	min-width: 18px !important;
+	height: 18px !important;
+	min-height: 18px !important;
+	display: inline-flex !important;
+	align-items: center !important;
+	justify-content: center !important;
+	color: var(--text-faint);
+	border-radius: 4px;
+	margin-top: 3px !important;
+	margin-bottom: 3px !important;
+	margin-left: 4px !important;
+	margin-right: 8px !important;
+	margin-inline-start: 4px !important;
+	margin-inline-end: 8px !important;
+	padding: 2px !important;
+	flex-shrink: 0 !important;
+	overflow: visible !important;
+	z-index: 2 !important;
+	transition: transform 0.15s ease, color var(--obn-ease), background var(--obn-ease);
+}
+body.ambraia-minimal .tree-item-icon.collapse-icon svg,
+body.ambraia-theme .tree-item-icon.collapse-icon svg,
+.nav-folder-collapse-indicator svg,
+.nav-file-collapse-indicator svg,
+.tree-item-icon.collapse-icon svg {
+	width: 13px !important;
+	height: 13px !important;
+	overflow: visible !important;
+	display: block !important;
+}
 body.ambraia-minimal .tree-item-self:hover .tree-item-icon.collapse-icon { color: var(--text-muted); }
-body.ambraia-minimal .nav-folder-title-content { font-weight: 500; }
+body.ambraia-minimal .tree-item-self .tree-item-icon.collapse-icon:hover { background: var(--obn-hover); }
+body.ambraia-minimal .nav-folder-title-content { font-weight: 500; margin-inline-start: 4px; }
 body.ambraia-minimal .tree-item-children { border-inline-start-color: var(--obn-line); }
 body.ambraia-minimal .nav-file-tag { border-radius: 4px; background: var(--obn-hover); font-weight: 500; }
+body.ambraia-minimal .ambraia-explorer-icon,
+.ambraia-explorer-icon {
+	width: 16px !important;
+	height: 16px !important;
+	font-size: 14px !important;
+	margin-inline-start: 2px !important;
+	margin-inline-end: 6px !important;
+	display: inline-flex !important;
+	align-items: center !important;
+	justify-content: center !important;
+	flex-shrink: 0 !important;
+}
 
-/* ---- tabs: flat bar on the page, active tab as a soft card */
-body.ambraia-minimal .mod-root .workspace-tab-header-container { background: var(--obn-surface); border-bottom: 1px solid var(--obn-line); padding-inline: 6px; }
-body.ambraia-minimal .workspace-tab-header::before, body.ambraia-minimal .workspace-tab-header::after { display: none; }
-body.ambraia-minimal .mod-root .workspace-tab-header { border-radius: var(--obn-radius) var(--obn-radius) 0 0; margin-top: 4px; transition: background var(--obn-ease); }
-body.ambraia-minimal .mod-root .workspace-tab-header:hover:not(.is-active) { background: var(--obn-hover); }
-body.ambraia-minimal .mod-root .workspace-tab-header.is-active { background: var(--obn-surface); box-shadow: 0 0 0 1px var(--obn-line), 0 2px 0 -1px var(--obn-surface); }
-body.ambraia-minimal .workspace-tab-header-inner { padding: 0 10px; }
-body.ambraia-minimal .workspace-tab-header:not(.is-active) .workspace-tab-header-inner-title { color: var(--text-muted); }
-body.ambraia-minimal .workspace-tab-header-inner-close-button { opacity: 0; transition: opacity var(--obn-ease); border-radius: 4px; }
-body.ambraia-minimal .workspace-tab-header:hover .workspace-tab-header-inner-close-button, body.ambraia-minimal .workspace-tab-header.is-active .workspace-tab-header-inner-close-button { opacity: 0.7; }
-body.ambraia-minimal .mod-left-split .workspace-tab-header, body.ambraia-minimal .mod-right-split .workspace-tab-header { border-radius: var(--obn-radius-s); }
-body.ambraia-minimal .mod-left-split .workspace-tab-header.is-active, body.ambraia-minimal .mod-right-split .workspace-tab-header.is-active { background: var(--obn-hover); box-shadow: none; }
-body.ambraia-minimal .workspace-tab-header-new-tab, body.ambraia-minimal .workspace-tab-header-tab-list, body.ambraia-minimal .sidebar-toggle-button { opacity: 0.6; transition: opacity var(--obn-ease); }
+/* ---- tabs: frameless, flat document items (no heavy browser-tab outline) */
+body.ambraia-minimal .mod-root .workspace-tab-header-container {
+	background: transparent !important;
+	border-bottom: none !important;
+	box-shadow: none !important;
+	padding: 4px 8px 0 !important;
+	min-height: 36px;
+	height: 36px;
+}
+body.ambraia-minimal .workspace-tab-header::before,
+body.ambraia-minimal .workspace-tab-header::after { display: none !important; }
+body.ambraia-minimal .mod-root .workspace-tab-header {
+	border-radius: var(--obn-radius-s) !important;
+	height: 28px !important;
+	margin: 2px 2px 0 !important;
+	padding: 0 8px !important;
+	border: none !important;
+	box-shadow: none !important;
+	background: transparent !important;
+	color: var(--text-muted);
+	font-size: 13.5px;
+	font-weight: 400;
+	transition: background var(--obn-ease), color var(--obn-ease);
+}
+body.ambraia-minimal .mod-root .workspace-tab-header:hover:not(.is-active) {
+	background: var(--obn-hover) !important;
+	color: var(--text-normal);
+}
+body.ambraia-minimal .mod-root .workspace-tab-header.is-active {
+	background: var(--obn-hover) !important;
+	color: var(--text-normal) !important;
+	font-weight: 500;
+	box-shadow: none !important;
+	border: none !important;
+}
+body.ambraia-minimal .workspace-tab-header-inner { padding: 0 4px; }
+body.ambraia-minimal .workspace-tab-header-inner-close-button {
+	opacity: 0 !important;
+	transition: opacity var(--obn-ease);
+	border-radius: 3px;
+	width: 18px;
+	height: 18px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+body.ambraia-minimal .workspace-tab-header:hover .workspace-tab-header-inner-close-button,
+body.ambraia-minimal .workspace-tab-header.is-active .workspace-tab-header-inner-close-button {
+	opacity: 0.6 !important;
+}
+body.ambraia-minimal .workspace-tab-header-inner-close-button:hover {
+	opacity: 1 !important;
+	background: var(--obn-hover);
+}
+body.ambraia-minimal .mod-left-split .workspace-tab-header,
+body.ambraia-minimal .mod-right-split .workspace-tab-header { border-radius: var(--obn-radius-s); }
+body.ambraia-minimal .mod-left-split .workspace-tab-header.is-active,
+body.ambraia-minimal .mod-right-split .workspace-tab-header.is-active { background: var(--obn-hover); box-shadow: none; }
+body.ambraia-minimal .workspace-tab-header-new-tab,
+body.ambraia-minimal .workspace-tab-header-tab-list,
+body.ambraia-minimal .sidebar-toggle-button { opacity: 0.5; transition: opacity var(--obn-ease); }
 body.ambraia-minimal .workspace-tab-header-container:hover .workspace-tab-header-new-tab,
 body.ambraia-minimal .workspace-tab-header-container:hover .workspace-tab-header-tab-list,
-body.ambraia-minimal .sidebar-toggle-button:hover { opacity: 1; }
+body.ambraia-minimal .sidebar-toggle-button:hover { opacity: 0.9; }
 
-/* ---- page header: breadcrumb-like title, actions fade in on hover */
-body.ambraia-minimal .view-header { border-bottom: none; background: var(--obn-surface); }
-body.ambraia-minimal .view-header-title { font-size: var(--font-ui-small); font-weight: 450; color: var(--text-muted); }
+/* ---- page header: minimal breadcrumbs, subtle actions */
+body.ambraia-minimal .view-header {
+	border-bottom: none !important;
+	background: transparent !important;
+	min-height: 36px !important;
+	height: 36px !important;
+	padding: 0 16px !important;
+}
+body.ambraia-minimal .view-header-title {
+	font-size: 13px !important;
+	font-weight: 450 !important;
+	color: var(--text-muted) !important;
+}
 body.ambraia-minimal .view-header-title-parent { color: var(--text-faint); }
-body.ambraia-minimal .view-header .view-actions .clickable-icon, body.ambraia-minimal .view-header-nav-buttons .clickable-icon { opacity: 0.45; border-radius: var(--obn-radius-s); transition: opacity var(--obn-ease), background var(--obn-ease); }
+body.ambraia-minimal .view-header .view-actions .clickable-icon,
+body.ambraia-minimal .view-header-nav-buttons .clickable-icon {
+	opacity: 0.45;
+	border-radius: var(--obn-radius-s);
+	width: 26px; height: 26px; padding: 4px;
+	transition: opacity var(--obn-ease), background var(--obn-ease);
+}
 body.ambraia-minimal .view-header:hover .view-actions .clickable-icon,
 body.ambraia-minimal .view-header:hover .view-header-nav-buttons .clickable-icon,
-body.ambraia-minimal .view-header .clickable-icon:focus-visible { opacity: 1; }
+body.ambraia-minimal .view-header .clickable-icon:focus-visible { opacity: 0.85; }
+body.ambraia-minimal .view-header .clickable-icon:hover { opacity: 1; background: var(--obn-hover); }
 
-/* ---- page: generous margins and a large title */
-body.ambraia-minimal .markdown-source-view.mod-cm6 .cm-scroller, body.ambraia-minimal .markdown-preview-view { padding-top: 28px; }
-body.ambraia-minimal .inline-title { margin-top: 0.4em; letter-spacing: -0.01em; }
-body.ambraia-minimal .markdown-rendered h1, body.ambraia-minimal .markdown-rendered h2, body.ambraia-minimal .HyperMD-header-1, body.ambraia-minimal .HyperMD-header-2 { letter-spacing: -0.01em; }
-body.ambraia-minimal ::selection { background: color-mix(in srgb, var(--interactive-accent) 22%, transparent); }
+/* ---- page: generous margins, title and headings */
+body.ambraia-minimal .markdown-source-view.mod-cm6 .cm-scroller,
+body.ambraia-minimal .markdown-preview-view {
+	padding-top: 40px;
+}
+body.ambraia-minimal .inline-title {
+	font-size: 2.5rem !important; /* 40px */
+	font-weight: 700 !important;
+	line-height: 1.2 !important;
+	letter-spacing: -0.022em !important;
+	color: var(--text-normal);
+	margin-top: 0.25em !important;
+	margin-bottom: 0.35em !important;
+	padding: 0 !important;
+	border: none !important;
+}
+body.ambraia-minimal .markdown-rendered h1,
+body.ambraia-minimal .HyperMD-header-1 {
+	font-size: 1.875rem !important; /* 30px */
+	font-weight: 700 !important;
+	letter-spacing: -0.013em !important;
+	line-height: 1.3 !important;
+	margin-top: 2em !important;
+	margin-bottom: 0.25em !important;
+	color: var(--text-normal) !important;
+}
+body.ambraia-minimal .markdown-rendered h2,
+body.ambraia-minimal .HyperMD-header-2 {
+	font-size: 1.5rem !important; /* 24px */
+	font-weight: 600 !important;
+	letter-spacing: -0.011em !important;
+	line-height: 1.3 !important;
+	margin-top: 1.6em !important;
+	margin-bottom: 0.2em !important;
+	color: var(--text-normal) !important;
+}
+body.ambraia-minimal .markdown-rendered h3,
+body.ambraia-minimal .HyperMD-header-3 {
+	font-size: 1.25rem !important; /* 20px */
+	font-weight: 600 !important;
+	letter-spacing: -0.005em !important;
+	line-height: 1.3 !important;
+	margin-top: 1.2em !important;
+	margin-bottom: 0.15em !important;
+	color: var(--text-normal) !important;
+}
+body.ambraia-minimal .markdown-rendered p,
+body.ambraia-minimal .cm-line:not(.HyperMD-header) {
+	line-height: 1.65 !important;
+}
+body.ambraia-minimal ::selection { background: rgba(35, 131, 226, 0.2) !important; }
+body.ambraia-minimal.theme-dark ::selection { background: rgba(35, 131, 226, 0.28) !important; }
+
+/* ---- markdown elements: red inline code, blockquote, callout, task checkbox, table */
+body.ambraia-minimal .markdown-rendered code,
+body.ambraia-minimal .cm-inline-code {
+	font-family: var(--font-monospace) !important;
+	color: #eb5757 !important;
+	background: rgba(135, 131, 120, 0.15) !important;
+	border-radius: 4px !important;
+	padding: 0.2em 0.4em !important;
+	font-size: 85% !important;
+	border: none !important;
+}
+body.ambraia-minimal.theme-dark .markdown-rendered code,
+body.ambraia-minimal.theme-dark .cm-inline-code {
+	color: #ff7369 !important;
+	background: rgba(255, 255, 255, 0.08) !important;
+}
+body.ambraia-minimal .markdown-rendered pre,
+body.ambraia-minimal .HyperMD-codeblock {
+	background: var(--ob-gray-bg) !important;
+	border-radius: 6px !important;
+	border: none !important;
+	padding: 16px 20px !important;
+	font-size: 85% !important;
+	line-height: 1.5 !important;
+}
+body.ambraia-minimal .markdown-rendered blockquote,
+body.ambraia-minimal .HyperMD-quote {
+	border-inline-start: 3px solid currentColor !important;
+	border-left: 3px solid currentColor !important;
+	padding: 2px 14px !important;
+	font-style: normal !important;
+	margin: 0.6em 0 !important;
+	background: transparent !important;
+	color: var(--text-normal) !important;
+}
+body.ambraia-minimal input[type='checkbox'].task-list-item-checkbox {
+	appearance: none;
+	-webkit-appearance: none;
+	width: 16px;
+	height: 16px;
+	border: 1.5px solid var(--text-muted);
+	border-radius: 3px;
+	background: transparent;
+	cursor: pointer;
+	position: relative;
+	vertical-align: -2px;
+	margin-right: 6px;
+	transition: background 0.12s, border-color 0.12s;
+}
+body.ambraia-minimal input[type='checkbox'].task-list-item-checkbox:hover {
+	background: var(--obn-hover);
+}
+body.ambraia-minimal input[type='checkbox'].task-list-item-checkbox:checked {
+	background: #2383e2;
+	border-color: #2383e2;
+}
+body.ambraia-minimal input[type='checkbox'].task-list-item-checkbox:checked::after {
+	content: '';
+	position: absolute;
+	left: 4.5px;
+	top: 1.5px;
+	width: 4px;
+	height: 8px;
+	border: solid #ffffff;
+	border-width: 0 2px 2px 0;
+	transform: rotate(45deg);
+}
+body.ambraia-minimal .task-list-item.is-checked,
+body.ambraia-minimal .HyperMD-task-line[data-task='x'] {
+	text-decoration: line-through;
+	color: var(--text-faint) !important;
+}
+body.ambraia-minimal .callout {
+	border-radius: 10px !important;
+	border: 1px solid var(--background-modifier-border) !important;
+	border-left: 4px solid var(--callout-color, var(--interactive-accent)) !important;
+	padding: 12px 16px 12px 14px !important;
+	mix-blend-mode: normal !important;
+	background: var(--ob-gray-bg) !important;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03) !important;
+	margin: 12px 0 !important;
+}
+body.ambraia-minimal .callout[data-callout='note'],
+body.ambraia-minimal .callout[data-callout='info'] { background: var(--ob-blue-bg) !important; }
+body.ambraia-minimal .callout[data-callout='tip'],
+body.ambraia-minimal .callout[data-callout='success'] { background: var(--ob-green-bg) !important; }
+body.ambraia-minimal .callout[data-callout='warning'] { background: var(--ob-yellow-bg) !important; }
+body.ambraia-minimal .callout[data-callout='danger'],
+body.ambraia-minimal .callout[data-callout='bug'],
+body.ambraia-minimal .callout[data-callout='failure'] { background: var(--ob-red-bg) !important; }
+body.ambraia-minimal .callout[data-callout='quote'],
+body.ambraia-minimal .callout[data-callout='example'] { background: var(--ob-purple-bg) !important; }
+body.ambraia-minimal .callout-title { color: var(--text-normal) !important; font-weight: 500; }
+
+/* Callout title starting with emoji: hide default icon (pencil, etc.) so only the emoji shows */
+.callout.has-emoji-title > .callout-title > .callout-icon {
+	display: none !important;
+}
+.callout.has-emoji-title > .callout-title {
+	gap: 6px !important;
+}
+
+/* Nested callouts inside another callout (Images 1 & 2): render as sleek modern cards */
+.callout .callout,
+body.ambraia-minimal .callout .callout,
+body.ambraia-theme .callout .callout {
+	border-radius: 8px !important;
+	border: 1px solid var(--background-modifier-border) !important;
+	border-left: 3px solid var(--callout-color, var(--interactive-accent)) !important;
+	background: var(--background-primary) !important;
+	padding: 8px 12px !important;
+	margin: 6px 0 !important;
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05) !important;
+}
+.callout .callout > .callout-title {
+	font-size: 13.5px !important;
+	font-weight: 600 !important;
+	padding: 0 !important;
+	margin-bottom: 2px !important;
+}
+.callout .callout > .callout-content {
+	font-size: 13px !important;
+	color: var(--text-normal) !important;
+	padding: 0 !important;
+	margin: 0 !important;
+}
+.callout .callout > .callout-content > p {
+	margin: 0 !important;
+	line-height: 1.4 !important;
+}
+.callout .callout:hover {
+	border-color: var(--background-modifier-border-hover, var(--text-faint)) !important;
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08) !important;
+}
+body.ambraia-minimal .markdown-rendered hr,
+body.ambraia-minimal .hr {
+	border: none !important;
+	height: 1px !important;
+	background: var(--background-modifier-border) !important;
+	margin: 1.5em 0 !important;
+}
+body.ambraia-minimal .markdown-rendered table {
+	border-collapse: collapse !important;
+	width: 100% !important;
+	margin: 1em 0 !important;
+}
+body.ambraia-minimal .markdown-rendered th,
+body.ambraia-minimal .markdown-rendered td {
+	border: 1px solid var(--background-modifier-border) !important;
+	padding: 7px 10px !important;
+}
+body.ambraia-minimal .markdown-rendered th {
+	font-weight: 500 !important;
+	color: var(--text-muted) !important;
+	background: var(--ob-gray-bg) !important;
+}
+body.ambraia-minimal a,
+body.ambraia-minimal .cm-link,
+body.ambraia-minimal .cm-hmd-internal-link {
+	color: inherit !important;
+	text-decoration: underline !important;
+	text-underline-offset: 2.5px !important;
+	text-decoration-color: rgba(55, 53, 47, 0.25) !important;
+	transition: text-decoration-color 0.15s, color 0.15s !important;
+}
+body.ambraia-minimal a:hover,
+body.ambraia-minimal .cm-link:hover,
+body.ambraia-minimal .cm-hmd-internal-link:hover {
+	text-decoration-color: currentColor !important;
+	color: var(--text-normal) !important;
+}
+body.ambraia-minimal.theme-dark a,
+body.ambraia-minimal.theme-dark .cm-link,
+body.ambraia-minimal.theme-dark .cm-hmd-internal-link {
+	text-decoration-color: rgba(255, 255, 255, 0.25) !important;
+}
+
+/* ---- page header: cover + page icon */
+body.ambraia-minimal .ambraia-banner {
+	border-radius: 0 !important;
+}
+body.ambraia-minimal .ambraia-banner-controls {
+	right: 14px;
+	bottom: 12px;
+	display: flex;
+	gap: 8px !important;
+	box-shadow: none !important;
+	border: none !important;
+	background: transparent !important;
+	overflow: visible !important;
+}
+body.ambraia-minimal .ambraia-banner-controls button {
+	background: rgba(255, 255, 255, 0.88) !important;
+	backdrop-filter: blur(8px) !important;
+	-webkit-backdrop-filter: blur(8px) !important;
+	color: #1a1a1a !important;
+	border-radius: 6px !important;
+	border: 1px solid rgba(0, 0, 0, 0.12) !important;
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12) !important;
+	font-size: 12px !important;
+	font-weight: 500 !important;
+	height: 28px !important;
+	padding: 0 12px !important;
+	margin: 0 !important;
+	transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+body.ambraia-minimal .ambraia-banner-controls button:hover {
+	background: #ffffff !important;
+	color: #000000 !important;
+	border-color: rgba(0, 0, 0, 0.22) !important;
+	transform: translateY(-1px);
+}
+body.ambraia-minimal.theme-dark .ambraia-banner-controls button {
+	background: rgba(30, 30, 30, 0.85) !important;
+	color: #e4e4e4 !important;
+	border: 1px solid rgba(255, 255, 255, 0.12) !important;
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3) !important;
+}
+body.ambraia-minimal.theme-dark .ambraia-banner-controls button:hover {
+	background: rgba(45, 45, 45, 0.95) !important;
+	color: #ffffff !important;
+	border-color: rgba(255, 255, 255, 0.25) !important;
+}
+body.ambraia-minimal .ambraia-header.has-banner .ambraia-page-icon {
+	margin-top: -46px !important;
+	position: relative !important;
+	z-index: 2 !important;
+	border-radius: 8px !important;
+	background: transparent !important;
+	box-shadow: none !important;
+	border: none !important;
+	outline: none !important;
+}
+body.ambraia-minimal .ambraia-header.has-banner .ambraia-page-icon:hover {
+	background: transparent !important;
+	box-shadow: none !important;
+}
+body.ambraia-minimal .ambraia-page-icon,
+body.ambraia-minimal .ambraia-page-icon:hover {
+	width: 78px;
+	height: 78px;
+	font-size: 72px;
+	line-height: 1;
+	border-radius: 8px;
+	background: transparent !important;
+	box-shadow: none !important;
+	border: none !important;
+	outline: none !important;
+	transform-origin: center center;
+	transform: translateZ(0);
+	transition: transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
+	will-change: transform;
+	backface-visibility: hidden;
+}
+body.ambraia-minimal .ambraia-page-icon:hover {
+	transform: scale(1.06) translateZ(0);
+}
 
 /* ---- floating surfaces: menus, suggestions, palette, notices, modals */
-body.ambraia-minimal .menu { border-radius: var(--menu-radius); border: 1px solid var(--obn-line); box-shadow: var(--obn-float); padding: 5px; backdrop-filter: saturate(1.2); }
-body.ambraia-minimal .menu-item { border-radius: var(--obn-radius-s); padding: 5px 9px; transition: background var(--obn-ease); }
-body.ambraia-minimal .menu-item.selected:not(.is-disabled):not(.is-label), body.ambraia-minimal .menu-item:hover:not(.is-disabled):not(.is-label) { background: var(--obn-hover); }
+body.ambraia-minimal .menu {
+	border-radius: var(--menu-radius) !important;
+	border: 1px solid var(--obn-line) !important;
+	box-shadow: var(--obn-float) !important;
+	padding: 4px !important;
+	background: var(--obn-surface) !important;
+}
+body.ambraia-minimal .menu-item {
+	border-radius: var(--obn-radius-s) !important;
+	padding: 4px 8px !important;
+	font-size: 14px !important;
+	height: 28px !important;
+	display: flex !important;
+	align-items: center !important;
+	color: var(--text-normal) !important;
+	transition: background var(--obn-ease);
+}
+body.ambraia-minimal .menu-item.selected:not(.is-disabled):not(.is-label),
+body.ambraia-minimal .menu-item:hover:not(.is-disabled):not(.is-label) {
+	background: var(--obn-hover) !important;
+	color: var(--text-normal) !important;
+}
 body.ambraia-minimal .menu-item-icon { color: var(--text-muted); }
-body.ambraia-minimal .menu-separator { margin: 5px -5px; border-color: var(--obn-line); }
-body.ambraia-minimal .suggestion-container, body.ambraia-minimal .prompt { border-radius: 12px; border: 1px solid var(--obn-line); box-shadow: var(--obn-float); }
-body.ambraia-minimal .suggestion-item { border-radius: var(--obn-radius-s); margin: 0 4px; }
-body.ambraia-minimal .suggestion-item.is-selected { background: var(--obn-active); }
+body.ambraia-minimal .menu-separator { margin: 4px -4px; border-color: var(--obn-line); }
+body.ambraia-minimal .suggestion-container,
+body.ambraia-minimal .prompt {
+	border-radius: 8px !important;
+	border: 1px solid var(--obn-line) !important;
+	box-shadow: var(--obn-float) !important;
+	background: var(--obn-surface) !important;
+}
+body.ambraia-minimal .suggestion-item {
+	border-radius: var(--obn-radius-s) !important;
+	margin: 1px 4px !important;
+	padding: 4px 8px !important;
+	font-size: 14px !important;
+}
+body.ambraia-minimal .suggestion-item.is-selected { background: var(--obn-active) !important; }
 body.ambraia-minimal .prompt-input-container { border-bottom: 1px solid var(--obn-line); }
-body.ambraia-minimal .prompt-input { font-size: 16px; padding: 14px 16px !important; }
-body.ambraia-minimal .notice { border-radius: 10px; box-shadow: var(--obn-float); border: 1px solid var(--obn-line); }
-body.ambraia-minimal .modal { border-radius: var(--modal-radius); border: 1px solid var(--obn-line); box-shadow: var(--obn-float); }
-body.ambraia-minimal .modal-bg { background: rgba(15, 15, 15, 0.35); }
+body.ambraia-minimal .prompt-input { font-size: 15px; padding: 12px 14px !important; }
+body.ambraia-minimal .notice { border-radius: 8px; box-shadow: var(--obn-float); border: 1px solid var(--obn-line); }
+body.ambraia-minimal .modal { border-radius: var(--modal-radius) !important; border: 1px solid var(--obn-line) !important; box-shadow: var(--obn-float) !important; }
+body.ambraia-minimal .modal-bg { background: rgba(15, 15, 15, 0.4); }
 body.ambraia-minimal .modal-close-button { border-radius: var(--obn-radius-s); }
-body.ambraia-minimal .tooltip { border-radius: 6px; box-shadow: var(--obn-float); }
+body.ambraia-minimal .tooltip { border-radius: 4px; box-shadow: var(--obn-float); font-size: 12px; }
 
 /* ---- controls */
-body.ambraia-minimal .setting-item-control button:not(.clickable-icon), body.ambraia-minimal .modal-button-container button { border-radius: var(--button-radius); box-shadow: 0 0 0 1px var(--obn-line); transition: background var(--obn-ease), box-shadow var(--obn-ease); }
-body.ambraia-minimal button.mod-cta { box-shadow: 0 1px 2px rgba(15, 15, 15, 0.12); }
-body.ambraia-minimal input[type='text'], body.ambraia-minimal input[type='search'], body.ambraia-minimal input[type='password'], body.ambraia-minimal input[type='number'], body.ambraia-minimal input[type='email'], body.ambraia-minimal input[type='url'], body.ambraia-minimal textarea, body.ambraia-minimal select, body.ambraia-minimal .dropdown {
+body.ambraia-minimal .setting-item-control button:not(.clickable-icon),
+body.ambraia-minimal .modal-button-container button {
+	border-radius: var(--button-radius);
+	box-shadow: 0 0 0 1px var(--obn-line);
+	font-size: 13.5px;
+	height: 30px;
+	padding: 0 10px;
+	transition: background var(--obn-ease), box-shadow var(--obn-ease);
+}
+body.ambraia-minimal button.mod-cta {
+	background: #2383e2 !important;
+	color: #ffffff !important;
+	border: none !important;
+	box-shadow: 0 1px 2px rgba(15, 15, 15, 0.12);
+}
+body.ambraia-minimal button.mod-cta:hover {
+	filter: brightness(1.06);
+}
+body.ambraia-minimal input[type='text'],
+body.ambraia-minimal input[type='search'],
+body.ambraia-minimal input[type='password'],
+body.ambraia-minimal input[type='number'],
+body.ambraia-minimal input[type='email'],
+body.ambraia-minimal input[type='url'],
+body.ambraia-minimal textarea,
+body.ambraia-minimal select,
+body.ambraia-minimal .dropdown {
 	border-radius: var(--input-radius);
+	border: 1px solid var(--obn-line);
+	background: var(--obn-surface);
+	color: var(--text-normal);
 	transition: box-shadow var(--obn-ease), border-color var(--obn-ease);
 }
-body.ambraia-minimal input:focus, body.ambraia-minimal textarea:focus, body.ambraia-minimal select:focus { box-shadow: var(--obn-ring); border-color: var(--interactive-accent); }
+body.ambraia-minimal input:focus,
+body.ambraia-minimal textarea:focus,
+body.ambraia-minimal select:focus {
+	box-shadow: var(--obn-ring);
+	border-color: #2383e2;
+}
 body.ambraia-minimal .checkbox-container { transition: background var(--obn-ease); }
 body.ambraia-minimal .clickable-icon { border-radius: var(--obn-radius-s); }
 
@@ -275,17 +854,49 @@ body.ambraia-minimal .vertical-tab-nav-item.is-active { background: var(--obn-ac
 body.ambraia-minimal .vertical-tab-header-group-title { font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-faint); }
 body.ambraia-minimal .setting-item { border-top-color: var(--obn-line); }
 
-/* ---- status bar: a small floating pill, quiet until needed */
-body.ambraia-minimal:not(.is-mobile) .status-bar { border: 1px solid var(--obn-line); border-radius: 10px 0 0 0; background: color-mix(in srgb, var(--obn-surface) 88%, transparent); backdrop-filter: blur(8px); opacity: 0.75; transition: opacity var(--obn-ease); }
-body.ambraia-minimal .status-bar:hover { opacity: 1; }
+/* ---- status bar: quiet, borderless, fades in on hover */
+body.ambraia-minimal:not(.is-mobile) .status-bar {
+	border: none !important;
+	background: transparent !important;
+	backdrop-filter: none !important;
+	opacity: 0.5 !important;
+	transition: opacity var(--obn-ease);
+	padding: 2px 8px !important;
+	font-size: 11px !important;
+	color: var(--text-faint) !important;
+}
+body.ambraia-minimal .status-bar:hover { opacity: 0.9 !important; }
 body.ambraia-minimal .status-bar-item.mod-clickable { border-radius: var(--obn-radius-s); }
 
-/* ---- thin, discreet scrollbars */
-body.ambraia-minimal ::-webkit-scrollbar-thumb { border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
-body.ambraia-minimal ::-webkit-scrollbar-thumb:hover { background-color: var(--text-faint); }
+/* ---- ultra-thin refined scrollbars */
+body.ambraia-minimal ::-webkit-scrollbar {
+	width: 6px !important;
+	height: 6px !important;
+}
+body.ambraia-minimal ::-webkit-scrollbar-track {
+	background: transparent !important;
+}
+body.ambraia-minimal ::-webkit-scrollbar-thumb {
+	background: transparent !important;
+	border-radius: 999px !important;
+	transition: background 0.15s !important;
+	border: none !important;
+}
+body.ambraia-minimal *:hover::-webkit-scrollbar-thumb {
+	background: rgba(55, 53, 47, 0.16) !important;
+}
+body.ambraia-minimal.theme-dark *:hover::-webkit-scrollbar-thumb {
+	background: rgba(255, 255, 255, 0.16) !important;
+}
+body.ambraia-minimal ::-webkit-scrollbar-thumb:hover {
+	background: rgba(55, 53, 47, 0.32) !important;
+}
+body.ambraia-minimal.theme-dark ::-webkit-scrollbar-thumb:hover {
+	background: rgba(255, 255, 255, 0.32) !important;
+}
 
-/* ---- mobile: same palette, Obsidian's own sizes */
-body.ambraia-minimal.is-mobile .tree-item-self { padding-top: 6px; padding-bottom: 6px; }
+/* ---- mobile */
+body.ambraia-minimal.is-mobile .tree-item-self { padding-top: 6px; padding-bottom: 6px; height: auto; }
 body.ambraia-minimal.is-mobile .mod-root .workspace-tab-header-container { border-bottom: none; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -309,19 +920,75 @@ body.ambraia-minimal.is-mobile .mod-root .workspace-tab-header-container { borde
 .ambraia-banner img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
 .ambraia-banner.is-broken { background: var(--ob-gray-bg); }
 .ambraia-banner.is-broken::after { content: attr(data-msg); position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--ob-muted); }
-.ambraia-banner-controls { position: absolute; right: 12px; bottom: 10px; display: flex; gap: 0; opacity: 0; transition: opacity 0.15s; border-radius: 4px; overflow: hidden; box-shadow: var(--ob-shadow); }
+.ambraia-banner-controls {
+	position: absolute;
+	right: 14px;
+	bottom: 12px;
+	display: flex;
+	gap: 8px !important;
+	opacity: 0;
+	transition: opacity 0.15s ease;
+	border-radius: 0 !important;
+	overflow: visible !important;
+	box-shadow: none !important;
+	background: transparent !important;
+	border: none !important;
+}
 .ambraia-banner:hover .ambraia-banner-controls, .ambraia-header.is-repositioning .ambraia-banner-controls { opacity: 1; }
-.ambraia-banner-controls button { background: var(--background-primary); color: var(--text-muted); border-radius: 0; box-shadow: none; font-size: 12px; height: 26px; padding: 0 9px; }
-.ambraia-banner-controls button:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+.ambraia-banner-controls button {
+	background: rgba(30, 30, 30, 0.85);
+	color: var(--text-normal, #e4e4e4);
+	border-radius: 6px !important;
+	border: 1px solid rgba(255, 255, 255, 0.12);
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+	font-size: 12px;
+	font-weight: 500;
+	height: 28px;
+	padding: 0 12px;
+	margin: 0;
+	cursor: pointer;
+	transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+.ambraia-banner-controls button:hover {
+	background: rgba(45, 45, 45, 0.95);
+	color: #ffffff;
+	border-color: rgba(255, 255, 255, 0.25);
+	transform: translateY(-1px);
+}
 .ambraia-header.is-repositioning .ambraia-banner { cursor: grab; }
 .ambraia-header.is-repositioning .ambraia-banner img { pointer-events: auto; }
 .ambraia-banner-hint { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(0, 0, 0, 0.55); color: #fff; padding: 4px 10px; border-radius: 4px; font-size: 13px; pointer-events: none; }
 .ambraia-header-row { display: flex; align-items: flex-end; min-height: 8px; }
-.ambraia-page-icon { font-size: 78px; line-height: 1.1; width: 1.1em; height: 1.1em; display: flex; align-items: center; justify-content: center; cursor: pointer; border-radius: 6px; margin-top: 12px; }
-.ambraia-page-icon:hover { background: var(--ob-hover); }
+.ambraia-page-icon {
+	font-size: 72px;
+	line-height: 1;
+	width: 78px;
+	height: 78px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+	border-radius: 8px;
+	margin-top: 12px;
+	background: transparent !important;
+	box-shadow: none !important;
+	border: none !important;
+	outline: none !important;
+	transform-origin: center center;
+	transform: translateZ(0);
+	transition: transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
+	will-change: transform;
+	backface-visibility: hidden;
+}
+.ambraia-page-icon:hover {
+	background: transparent !important;
+	box-shadow: none !important;
+	transform: scale(1.06) translateZ(0);
+}
 .ambraia-page-icon svg { width: 0.8em; height: 0.8em; stroke-width: 1.5; }
-.ambraia-page-icon img { width: 0.9em; height: 0.9em; object-fit: cover; border-radius: 6px; }
-.ambraia-header.has-banner .ambraia-page-icon { margin-top: -42px; position: relative; z-index: 1; }
+.ambraia-page-icon img { width: 0.9em; height: 0.9em; object-fit: cover; border-radius: 8px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); }
+.ambraia-header.has-banner .ambraia-page-icon { margin-top: -46px; position: relative; z-index: 2; background: transparent !important; box-shadow: none !important; border: none !important; outline: none !important; }
+.ambraia-header.has-banner .ambraia-page-icon:hover { background: transparent !important; box-shadow: none !important; }
 .ambraia-header-actions { display: flex; gap: 2px; margin: 8px 0 0 -6px; opacity: 0; transition: opacity 0.15s; min-height: 28px; }
 .ambraia-header:hover .ambraia-header-actions, .ambraia-header:focus-within .ambraia-header-actions { opacity: 1; }
 .is-mobile .ambraia-header-actions { opacity: 0.7; }
@@ -463,11 +1130,44 @@ textarea.ambraia-prompt-input { min-height: 120px; font-family: var(--font-text)
 .ambraia-suggest-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
 .ambraia-chip { font-size: 12px; padding: 2px 10px; border-radius: 12px; height: auto; }
 .ambraia-rtl .ambraia-setup, .ambraia-rtl .ambraia-settings { direction: rtl; }
-.ambraia-log { max-height: 60vh; overflow-y: auto; font-family: var(--font-monospace); font-size: 12px; }
-.ambraia-log-row { padding: 3px 0; border-bottom: 1px solid var(--ob-border); word-break: break-word; }
-.ambraia-log-row[data-level='error'] { color: var(--ob-red); }
-.ambraia-log-row[data-level='warn'] { color: var(--ob-orange); }
-.ambraia-log-time { color: var(--text-faint); margin-right: 8px; }
+.ambraia-log-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.ambraia-log-filter {
+	padding: 4px 12px; border-radius: 999px; font-size: var(--font-ui-smaller); font-weight: 500;
+	border: 1px solid var(--background-modifier-border); background: var(--background-secondary); color: var(--text-muted); cursor: pointer;
+}
+.ambraia-log-filter.is-active {
+	background: color-mix(in srgb, var(--interactive-accent) 16%, transparent);
+	border-color: color-mix(in srgb, var(--interactive-accent) 55%, transparent);
+	color: var(--text-normal); font-weight: 600;
+}
+.ambraia-log { max-height: 58vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 4px; }
+.ambraia-log-empty { padding: 20px 12px; text-align: center; color: var(--text-muted); font-size: var(--font-ui-small); }
+.ambraia-log-entry {
+	padding: 10px 12px; border-radius: 10px;
+	background: var(--background-secondary); border: 1px solid var(--background-modifier-border);
+	border-left: 3px solid var(--background-modifier-border);
+	font-size: var(--font-ui-small);
+}
+.ambraia-log-entry.is-error { border-left-color: var(--ob-red); background: color-mix(in srgb, var(--ob-red) 7%, var(--background-secondary)); }
+.ambraia-log-entry.is-warn { border-left-color: var(--ob-orange); background: color-mix(in srgb, var(--ob-orange) 7%, var(--background-secondary)); }
+.ambraia-log-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ambraia-log-icon { display: inline-flex; color: var(--text-muted); }
+.ambraia-log-entry.is-error .ambraia-log-icon { color: var(--ob-red); }
+.ambraia-log-entry.is-warn .ambraia-log-icon { color: var(--ob-orange); }
+.ambraia-log-icon svg { width: 15px; height: 15px; }
+.ambraia-log-time { font-family: var(--font-monospace); font-size: 11.5px; color: var(--text-faint); }
+.ambraia-log-msg { margin-top: 4px; color: var(--text-normal); word-break: break-word; line-height: 1.4; }
+.ambraia-log-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.ambraia-log-badge {
+	padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 500;
+	background: var(--background-primary); border: 1px solid var(--background-modifier-border); color: var(--text-normal);
+}
+.ambraia-log-files { margin-top: 8px; }
+.ambraia-log-files > summary { cursor: pointer; font-size: var(--font-ui-smaller); color: var(--text-muted); user-select: none; }
+.ambraia-log-file-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--background-modifier-border); }
+.ambraia-log-file-item { display: flex; align-items: baseline; gap: 8px; font-family: var(--font-monospace); font-size: 11.5px; }
+.ambraia-log-file-dir { flex: none; min-width: 18px; text-align: center; color: var(--text-muted); font-weight: 600; }
+.ambraia-log-file-path { min-width: 0; overflow-wrap: anywhere; color: var(--text-normal); }
 .ambraia-settings-status { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 8px; background: var(--ob-gray-bg); margin: 6px 0 10px; font-size: 14px; }
 .ambraia-settings-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ob-gray); flex-shrink: 0; }
 .ambraia-settings-status[data-status='idle'] .ambraia-settings-dot, .ambraia-settings-status[data-status='syncing'] .ambraia-settings-dot { background: var(--ob-green); }
@@ -852,11 +1552,80 @@ body.ambraia-link-icons .ambraia-link-icon + .cm-hmd-internal-link { font-weight
 .ambraia-shortcuts-foot { display: flex; justify-content: flex-end; margin-top: 14px; }
 
 /* ---------- settings */
-.ambraia-settings { max-width: 760px; }
-.ambraia-set-group { border: 1px solid var(--background-modifier-border); border-radius: 10px; padding: 2px 14px; margin: 0 0 14px; background: var(--background-primary); }
-.ambraia-set-group > .setting-item:first-of-type, .ambraia-set-group-title + .setting-item, .ambraia-set-group-desc + .setting-item { border-top: none; }
-.ambraia-set-group-title { font-size: 12px; font-weight: 600; letter-spacing: 0.02em; color: var(--text-muted); padding: 10px 0 0; }
-.ambraia-set-group-desc { font-size: var(--font-ui-smaller); color: var(--text-faint); padding: 2px 0 0; }
+.ambraia-settings {
+	width: 100% !important;
+	max-width: 100% !important;
+	box-sizing: border-box !important;
+	margin: 0 !important;
+}
+.vertical-tab-content.ambraia-settings,
+.modal.mod-settings .vertical-tab-content.ambraia-settings {
+	width: 100% !important;
+	max-width: 100% !important;
+	min-width: min(100%, 360px) !important;
+	box-sizing: border-box !important;
+	margin: 0 !important;
+	flex: 1 1 auto;
+	padding-bottom: 32px !important;
+	scroll-padding-bottom: 32px !important;
+}
+.ambraia-set-tabs-wrap,
+.ambraia-set-panel,
+.ambraia-set-footer {
+	max-width: 860px !important;
+	min-width: min(100%, 320px) !important;
+	width: 100% !important;
+	margin-left: auto !important;
+	margin-right: auto !important;
+	box-sizing: border-box !important;
+}
+.is-phone .modal.mod-settings .vertical-tab-content.ambraia-settings,
+.is-mobile .modal.mod-settings .vertical-tab-content.ambraia-settings,
+.is-phone .vertical-tab-content.ambraia-settings,
+.is-mobile .vertical-tab-content.ambraia-settings {
+	width: 100% !important;
+	max-width: 100% !important;
+	min-width: 0 !important;
+	margin: 0 !important;
+	padding: max(72px, calc(var(--header-height, 48px) + env(safe-area-inset-top, 0px) + 20px)) 12px 32px !important;
+}
+.vertical-tab-content.ambraia-settings::after,
+.modal.mod-settings .vertical-tab-content.ambraia-settings::after {
+	display: none !important;
+	content: none !important;
+	height: 0 !important;
+}
+.ambraia-settings > :last-child {
+	margin-bottom: 0 !important;
+}
+.ambraia-set-group {
+	width: 100% !important;
+	box-sizing: border-box !important;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 12px;
+	padding: 4px 16px;
+	margin: 0 0 16px;
+	background: var(--background-secondary);
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+.ambraia-set-group > .setting-item:first-of-type,
+.ambraia-set-group-title + .setting-item,
+.ambraia-set-group-desc + .setting-item { border-top: none; }
+.ambraia-set-group-title {
+	font-size: 12.5px;
+	font-weight: 700;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--text-normal);
+	padding: 10px 0 6px;
+	border-bottom: 1px solid var(--background-modifier-border);
+	margin-bottom: 4px;
+}
+.ambraia-set-group-desc {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	padding: 2px 0 6px;
+}
 .ambraia-set-group .setting-item { padding: 10px 0; }
 .ambraia-sub-setting { padding-left: 1.25em !important; border-top: none !important; padding-top: 4px !important; }
 .ambraia-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--ob-gray-bg); flex-wrap: wrap; }
@@ -948,7 +1717,7 @@ body.ambraia-link-icons .ambraia-link-icon + .cm-hmd-internal-link { font-weight
 }
 /* week: one row per day, with its pages and tasks */
 /* month / year picker */
-.ambraia-calv-pop { position: absolute; z-index: 20; top: 48px; left: 10px; width: 236px; padding: 10px; border-radius: 12px; background: var(--background-primary); box-shadow: var(--ob-shadow); }
+.ambraia-calv-pop { position: absolute; z-index: 20; top: 48px; left: 10px; width: 236px; max-width: calc(100vw - 20px); box-sizing: border-box; padding: 10px; border-radius: 12px; background: var(--background-primary); box-shadow: var(--ob-shadow); }
 .ambraia-calv-pop-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; margin-bottom: 8px; }
 .ambraia-calv-pop-head button { height: 26px; width: 26px; padding: 0; background: transparent; box-shadow: none; }
 .ambraia-calv-pop-head button.ambraia-calv-pop-year { width: auto; padding: 0 10px; border-radius: 8px; font-weight: 600; font-size: 13.5px; color: var(--text-normal); cursor: pointer; font-variant-numeric: tabular-nums; }
@@ -998,6 +1767,123 @@ body.ambraia-link-icons .ambraia-link-icon + .cm-hmd-internal-link { font-weight
 .ambraia-calv-touched summary { cursor: pointer; color: var(--text-muted); font-size: 12px; padding: 2px; }
 .ambraia-calendar.is-dragging .ambraia-calv-day:not(.is-drop) { box-shadow: inset 0 0 0 1px var(--ob-border); }
 
+/* ---------- calendar modal & item rows */
+.ambraia-cal-item-modal { padding: 4px; }
+.ambraia-cal-type-selector {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 8px;
+	margin-bottom: 16px;
+}
+.ambraia-cal-type-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	height: 36px;
+	padding: 0 14px;
+	border-radius: 8px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+	color: var(--text-muted);
+	font-weight: 500;
+	font-size: 13px;
+	cursor: pointer;
+	transition: all 0.15s ease;
+}
+.ambraia-cal-type-btn:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+.ambraia-cal-type-btn.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	border-color: transparent;
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+}
+.ambraia-cal-type-icon svg { width: 16px; height: 16px; }
+
+.ambraia-cal-linked-notes {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin: 6px 0 14px;
+	min-height: 24px;
+}
+.ambraia-cal-notes-empty {
+	color: var(--text-faint);
+	font-size: 12px;
+	font-style: italic;
+	padding: 2px 0;
+}
+.ambraia-cal-note-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 8px;
+	border-radius: 6px;
+	background: var(--background-modifier-hover);
+	border: 1px solid var(--background-modifier-border);
+	font-size: 12px;
+	color: var(--text-normal);
+}
+.ambraia-cal-note-chip-icon { display: inline-flex; color: var(--text-muted); }
+.ambraia-cal-note-chip-icon svg { width: 13px; height: 13px; }
+.ambraia-cal-note-chip-remove {
+	width: 16px;
+	height: 16px;
+	padding: 0;
+	border-radius: 4px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-faint);
+	cursor: pointer;
+}
+.ambraia-cal-note-chip-remove:hover { color: var(--text-normal); background: rgba(0,0,0,0.1); }
+.ambraia-cal-note-chip-remove svg { width: 12px; height: 12px; }
+
+.ambraia-note-suggest-item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 6px 8px;
+}
+.ambraia-note-suggest-icon svg { width: 16px; height: 16px; color: var(--text-muted); }
+.ambraia-note-suggest-title { font-weight: 500; font-size: 13px; color: var(--text-normal); }
+.ambraia-note-suggest-path { font-size: 11px; color: var(--text-faint); }
+
+.ambraia-cal-modal-footer {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-top: 20px;
+	padding-top: 12px;
+	border-top: 1px solid var(--background-modifier-border);
+}
+.ambraia-modal-footer-right { display: flex; gap: 8px; margin-left: auto; }
+
+.ambraia-calv-event .ambraia-calv-row-icon { color: var(--interactive-accent); }
+.ambraia-calv-time { font-size: 11px; color: var(--text-faint); }
+.ambraia-calv-repeat svg { width: 13px; height: 13px; color: var(--text-faint); margin-left: 4px; }
+.ambraia-calv-row-notes { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; }
+.ambraia-calv-note-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 11px;
+	padding: 1px 6px;
+	border-radius: 4px;
+	background: var(--background-modifier-hover);
+	color: var(--text-muted);
+	border: 1px solid var(--background-modifier-border);
+	cursor: pointer;
+}
+.ambraia-calv-note-pill:hover { color: var(--text-normal); border-color: var(--text-muted); }
+.ambraia-calv-note-pill-icon svg { width: 11px; height: 11px; }
+
 /* ---------- canvas */
 .ambraia-canvas-tools .canvas-control-item svg { width: 16px; height: 16px; }
 .ambraia-canvas-icon { display: inline-flex; margin-right: 4px; vertical-align: -2px; }
@@ -1026,18 +1912,17 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 .ambraia-settings .ambraia-settings-adv-body > .setting-item:first-child { border-top: none; }
 .ambraia-settings .ambraia-set-group-title { padding: 12px 0 2px; }
 .ambraia-settings .ambraia-set-group-desc { padding: 0 0 4px; }
-.ambraia-settings .setting-item-info { flex: 1 1 auto; min-width: 0; }
+.ambraia-settings .setting-item-info { flex: 1 1 auto; min-width: 140px; }
 .ambraia-settings .setting-item-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ambraia-settings .setting-item-description { padding-top: 3px; line-height: 1.45; }
 .ambraia-settings .setting-item-control { flex: 0 0 auto; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .ambraia-settings .setting-item-control input[type='text'], .ambraia-settings .setting-item-control input[type='number'] { width: 160px; }
 .ambraia-settings .ambraia-settings-adv > summary { padding: 4px 2px 6px; }
 
-/* sync: status card */
-.ambraia-set-status-card .ambraia-set-status-row { display: block; padding: 14px 0 12px; }
-.ambraia-set-status-card .ambraia-set-status-row .setting-item-info { margin-bottom: 0; }
-.ambraia-set-status-card .ambraia-set-status-row:has(.setting-item-control button) { display: flex; }
-.ambraia-set-status-card .ambraia-settings-status { margin: 0; padding: 10px 12px; background: var(--ob-gray-bg); border-radius: 8px; font-weight: 500; }
+/* sync & ai: status card */
+.ambraia-set-status-card .ambraia-set-status-row { display: flex; align-items: center; gap: 12px; padding: 14px 0 12px; }
+.ambraia-set-status-card .ambraia-set-status-row .setting-item-info { margin-bottom: 0; flex: 1 1 auto; min-width: 0; }
+.ambraia-set-status-card .ambraia-settings-status { display: inline-flex; width: fit-content; max-width: 100%; margin: 0; padding: 6px 12px; background: var(--ob-gray-bg); border-radius: 8px; font-weight: 500; }
 .ambraia-set-status-card .ambraia-set-status-row .setting-item-description { padding: 6px 2px 0; }
 
 /* sync: one row per cloud service inside the "Servizi cloud" card */
@@ -1053,7 +1938,139 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 .ambraia-target-list .ambraia-target-body[open] { background: var(--ob-gray-bg); border-radius: 8px; padding: 2px 12px 8px; margin: 0 0 12px; }
 .ambraia-target-list .ambraia-target-body[open] > summary { padding-top: 8px; }
 .ambraia-target-list .ambraia-target-body .setting-item { border-top: 1px solid var(--background-modifier-border); }
-.ambraia-target-list .ambraia-target-add { border-top: 1px solid var(--background-modifier-border) !important; }
+.ambraia-target-list .ambraia-target-add {
+	border-top: none !important;
+	padding: 8px 2px 12px !important;
+	margin-bottom: 4px;
+}
+
+/* Mobile and touch responsive refinements */
+.is-phone .ambraia-settings .setting-item.mod-toggle,
+.is-mobile .ambraia-settings .setting-item.mod-toggle,
+.ambraia-settings .setting-item.mod-toggle,
+.is-phone .ambraia-settings .setting-item:has(.checkbox-container),
+.is-mobile .ambraia-settings .setting-item:has(.checkbox-container),
+.ambraia-settings .setting-item:has(.checkbox-container) {
+	display: flex !important;
+	flex-direction: row !important;
+	align-items: center !important;
+	justify-content: space-between !important;
+	gap: 12px !important;
+	padding: 10px 0 !important;
+}
+
+.is-phone .ambraia-settings .setting-item.mod-toggle .setting-item-info,
+.is-mobile .ambraia-settings .setting-item.mod-toggle .setting-item-info,
+.ambraia-settings .setting-item.mod-toggle .setting-item-info,
+.is-phone .ambraia-settings .setting-item:has(.checkbox-container) .setting-item-info,
+.is-mobile .ambraia-settings .setting-item:has(.checkbox-container) .setting-item-info,
+.ambraia-settings .setting-item:has(.checkbox-container) .setting-item-info {
+	flex: 1 1 auto !important;
+	min-width: 0 !important;
+	padding-right: 8px !important;
+}
+
+.is-phone .ambraia-settings .setting-item.mod-toggle .setting-item-control,
+.is-mobile .ambraia-settings .setting-item.mod-toggle .setting-item-control,
+.ambraia-settings .setting-item.mod-toggle .setting-item-control,
+.is-phone .ambraia-settings .setting-item:has(.checkbox-container) .setting-item-control,
+.is-mobile .ambraia-settings .setting-item:has(.checkbox-container) .setting-item-control,
+.ambraia-settings .setting-item:has(.checkbox-container) .setting-item-control {
+	flex: 0 0 auto !important;
+	width: auto !important;
+	justify-content: flex-end !important;
+	display: flex !important;
+	align-items: center !important;
+}
+
+@media (max-width: 680px), (max-width: 768px) and (hover: none) {
+	.is-phone .ambraia-set-group,
+	.is-mobile .ambraia-set-group,
+	.ambraia-set-group {
+		padding: 4px 14px;
+		margin-bottom: 12px;
+		border-radius: 12px;
+	}
+	.is-phone .ambraia-target,
+	.is-mobile .ambraia-target,
+	.ambraia-target {
+		padding: 10px 12px 14px;
+		margin-bottom: 12px;
+		border-radius: 12px;
+	}
+	/* Settings with inputs, selects or standalone buttons stack gracefully */
+	.ambraia-settings .setting-item:not(.mod-toggle):not(:has(.checkbox-container)):not(.setting-item-heading) {
+		display: flex !important;
+		flex-direction: column !important;
+		align-items: stretch !important;
+		gap: 8px !important;
+		padding: 12px 0 !important;
+	}
+	.ambraia-settings .setting-item:not(.mod-toggle):not(:has(.checkbox-container)):not(.setting-item-heading) .setting-item-info {
+		width: 100% !important;
+	}
+	.ambraia-settings .setting-item:not(.mod-toggle):not(:has(.checkbox-container)):not(.setting-item-heading) .setting-item-control {
+		width: 100% !important;
+		display: flex !important;
+		flex-wrap: wrap !important;
+		align-items: center !important;
+		justify-content: flex-start !important;
+		gap: 8px !important;
+	}
+	.ambraia-settings .setting-item:not(.mod-toggle):not(:has(.checkbox-container)) .setting-item-control input[type='text'],
+	.ambraia-settings .setting-item:not(.mod-toggle):not(:has(.checkbox-container)) .setting-item-control input[type='number'],
+	.ambraia-settings .setting-item:not(.mod-toggle):not(:has(.checkbox-container)) .setting-item-control input[type='password'],
+	.ambraia-settings .setting-item:not(.mod-toggle):not(:has(.checkbox-container)) .setting-item-control select,
+	.ambraia-settings .setting-item:not(.mod-toggle):not(:has(.checkbox-container)) .setting-item-control .dropdown {
+		flex: 1 1 180px !important;
+		max-width: 100% !important;
+		min-height: 36px !important;
+		border-radius: 8px !important;
+		box-sizing: border-box !important;
+	}
+	.ambraia-settings .setting-item-control button {
+		min-height: 36px !important;
+		padding: 0 14px !important;
+		border-radius: 8px !important;
+		font-weight: 500 !important;
+		display: inline-flex !important;
+		align-items: center !important;
+		justify-content: center !important;
+	}
+	.ambraia-target-head {
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+	.ambraia-target-chips {
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+	.ambraia-target-actions {
+		width: 100%;
+		justify-content: flex-start;
+	}
+	.ambraia-device {
+		padding: 10px 12px;
+		gap: 10px;
+	}
+	.ambraia-set-footer {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 12px;
+		padding: 12px 6px;
+	}
+	.ambraia-set-footer-who {
+		width: auto;
+		flex: none;
+	}
+	.ambraia-set-footer-links {
+		margin-left: 0;
+		width: auto;
+		justify-content: flex-start;
+		gap: 6px 8px;
+	}
+}
 
 /* danger zone */
 .ambraia-set-danger { border-color: rgba(224, 62, 62, 0.35); }
@@ -1100,7 +2117,6 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 .ambraia-calendar button.ambraia-calv-month { background: transparent; box-shadow: none; border: none; }
 .ambraia-calendar button.ambraia-calv-month:hover { background: var(--ob-hover, var(--background-modifier-hover)); }
 .ambraia-set-status-row .setting-item-control:empty { display: none; }
-.ambraia-set-status-card .ambraia-set-status-row .setting-item-info { width: 100%; }
 
 /* ---------- support reminder (small, dismissible, bottom corner) ---------- */
 
@@ -1114,13 +2130,22 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 }
 .ambraia-set-tabs {
 	position: relative; isolation: isolate;
-	display: flex; gap: 2px; padding: 3px; max-width: 100%;
-	overflow-x: auto; scrollbar-width: none; touch-action: pan-y; overscroll-behavior-x: contain;
+	display: flex; gap: 6px; padding: 5px; width: 100%; max-width: 100%;
+	overflow-x: auto; scrollbar-width: none; touch-action: pan-x pan-y; overscroll-behavior-x: contain;
+	-webkit-overflow-scrolling: touch;
 	scroll-behavior: smooth;
-	border-radius: var(--radius-l, 10px);
-	background: var(--background-modifier-hover);
-	border: 1px solid var(--background-modifier-border);
+	border-radius: 18px;
+	background: color-mix(in srgb, var(--background-secondary) 72%, transparent);
+	backdrop-filter: blur(22px) saturate(185%);
+	-webkit-backdrop-filter: blur(22px) saturate(185%);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 6px 20px rgba(0, 0, 0, 0.12);
 	user-select: none; -webkit-user-select: none;
+}
+.theme-light .ambraia-set-tabs {
+	background: rgba(245, 246, 250, 0.72);
+	border-color: rgba(0, 0, 0, 0.08);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 4px 16px rgba(0, 0, 0, 0.06);
 }
 /* edges fade out when more tabs are hidden on that side */
 .ambraia-set-tabs-wrap.can-scroll-end .ambraia-set-tabs { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--ambraia-tabs-fade)), transparent); mask-image: linear-gradient(to right, #000 calc(100% - var(--ambraia-tabs-fade)), transparent); }
@@ -1128,48 +2153,127 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 .ambraia-set-tabs-wrap.can-scroll-start.can-scroll-end .ambraia-set-tabs { -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--ambraia-tabs-fade), #000 calc(100% - var(--ambraia-tabs-fade)), transparent); mask-image: linear-gradient(to right, transparent, #000 var(--ambraia-tabs-fade), #000 calc(100% - var(--ambraia-tabs-fade)), transparent); }
 .ambraia-set-tabs::-webkit-scrollbar { display: none; }
 .ambraia-set-tab {
-	position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
-	height: 30px; padding: 0 13px; border-radius: calc(var(--radius-l, 10px) - 3px); border: none; box-shadow: none;
+	--ambraia-tab-accent: var(--interactive-accent);
+	position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: 1 1 0;
+	height: 42px; padding: 0 18px; border-radius: 13px; border: none; box-shadow: none;
 	background: transparent !important; color: var(--text-muted); cursor: pointer; white-space: nowrap;
-	font-size: var(--font-ui-small); font-weight: 500;
-	transition: color 0.2s ease;
+	font-size: var(--font-ui-medium, 14px); font-weight: 500;
+	transition: color 0.22s ease, transform 0.2s cubic-bezier(0.22, 1.18, 0.36, 1);
 }
+.ambraia-set-tab[data-section='general'] { --ambraia-tab-accent: #3b82f6; }
+.ambraia-set-tab[data-section='editor'] { --ambraia-tab-accent: #a855f7; }
+.ambraia-set-tab[data-section='sync'] { --ambraia-tab-accent: #10b981; }
+.ambraia-set-tab[data-section='ai'] { --ambraia-tab-accent: #f59e0b; }
 .ambraia-set-tab:hover, .ambraia-set-tab.is-hover { color: var(--text-normal); }
-.ambraia-set-tab:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
-.ambraia-set-tab.is-active { color: var(--text-normal); }
-.ambraia-set-tab.is-active .ambraia-set-tab-icon { color: var(--interactive-accent); }
-.ambraia-set-tabs.is-dragging { cursor: grabbing; }
+.ambraia-set-tab:focus-visible { outline: 2px solid var(--ambraia-tab-accent); outline-offset: 1px; }
+.ambraia-set-tab.is-active { color: var(--text-normal); font-weight: 600; }
+.ambraia-set-tab-icon { display: inline-flex; color: color-mix(in srgb, var(--ambraia-tab-accent) 70%, var(--text-muted)); transition: color 0.22s ease, transform 0.22s ease; }
+.ambraia-set-tab:hover .ambraia-set-tab-icon,
+.ambraia-set-tab.is-hover .ambraia-set-tab-icon,
+.ambraia-set-tab.is-active .ambraia-set-tab-icon { color: var(--ambraia-tab-accent); transform: scale(1.06); }
+.ambraia-set-tabs.is-dragging { cursor: grabbing; scroll-behavior: auto !important; }
 .ambraia-set-tabs.is-dragging .ambraia-set-tab { cursor: grabbing; }
 .ambraia-set-tabs.is-dragging .ambraia-set-tab.is-active:not(.is-hover) { color: var(--text-muted); }
-.ambraia-set-tabs.is-dragging .ambraia-set-tab.is-active:not(.is-hover) .ambraia-set-tab-icon { color: inherit; }
-/* the pill under the active tab */
+.ambraia-set-tabs.is-dragging .ambraia-set-tab:not(.is-hover) .ambraia-set-tab-icon { color: var(--text-muted); transform: none; }
+.ambraia-set-tabs.is-dragging .ambraia-set-tab.is-hover .ambraia-set-tab-icon { color: var(--ambraia-tab-accent); transform: scale(1.08); }
+/* Apple Liquid Glass lens under active/dragged tab */
 .ambraia-set-tabs-glider {
-	position: absolute; z-index: 0; top: 3px; bottom: 3px; left: 0; width: 0;
-	border-radius: calc(var(--radius-l, 10px) - 3px); pointer-events: none;
-	background: var(--background-primary);
-	box-shadow: 0 0 0 1px var(--background-modifier-border), 0 1px 3px rgba(0, 0, 0, 0.08);
-	transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+	--ambraia-glider-accent: var(--interactive-accent);
+	position: absolute; z-index: 0; top: 5px; bottom: 5px; left: 0; width: 0;
+	border-radius: 13px; pointer-events: none;
+	background: linear-gradient(180deg, rgba(255, 255, 255, 0.75) 0%, color-mix(in srgb, var(--ambraia-glider-accent) 12%, rgba(255, 255, 255, 0.5)) 100%);
+	backdrop-filter: blur(16px) saturate(190%);
+	-webkit-backdrop-filter: blur(16px) saturate(190%);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.85),
+		0 0 0 1px color-mix(in srgb, var(--ambraia-glider-accent) 34%, rgba(0, 0, 0, 0.08)),
+		0 4px 14px -2px color-mix(in srgb, var(--ambraia-glider-accent) 24%, rgba(0, 0, 0, 0.14));
+	transition:
+		transform 0.42s cubic-bezier(0.22, 1.18, 0.36, 1),
+		width 0.38s cubic-bezier(0.22, 1.18, 0.36, 1),
+		background 0.28s ease,
+		box-shadow 0.28s ease;
 	will-change: transform, width;
 }
-.theme-dark .ambraia-set-tabs-glider { background: var(--background-modifier-active-hover, var(--background-secondary-alt)); box-shadow: 0 0 0 1px var(--background-modifier-border), 0 1px 3px rgba(0, 0, 0, 0.3); }
-.ambraia-set-tabs-glider.is-instant { transition: none; }
+.theme-dark .ambraia-set-tabs-glider {
+	background: linear-gradient(180deg, color-mix(in srgb, var(--ambraia-glider-accent) 22%, rgba(255, 255, 255, 0.14)) 0%, color-mix(in srgb, var(--ambraia-glider-accent) 14%, rgba(28, 30, 36, 0.72)) 100%);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.28),
+		0 0 0 1px color-mix(in srgb, var(--ambraia-glider-accent) 42%, rgba(255, 255, 255, 0.1)),
+		0 6px 18px -2px color-mix(in srgb, var(--ambraia-glider-accent) 28%, rgba(0, 0, 0, 0.48));
+}
+.ambraia-set-tabs-glider[data-section='general'] { --ambraia-glider-accent: #3b82f6; }
+.ambraia-set-tabs-glider[data-section='editor'] { --ambraia-glider-accent: #a855f7; }
+.ambraia-set-tabs-glider[data-section='sync'] { --ambraia-glider-accent: #10b981; }
+.ambraia-set-tabs-glider[data-section='ai'] { --ambraia-glider-accent: #f59e0b; }
+.ambraia-set-tabs-glider.is-instant,
+.ambraia-set-tabs.is-dragging .ambraia-set-tabs-glider {
+	transition: none !important;
+}
 .ambraia-set-tabs-glider.is-hidden { opacity: 0; }
-.ambraia-set-tabs.is-dragging .ambraia-set-tabs-glider { transition: transform 0.12s ease-out, width 0.2s ease-out; }
 @media (prefers-reduced-motion: reduce) { .ambraia-set-tabs-glider, .ambraia-set-tabs { transition: none; scroll-behavior: auto; } }
-.ambraia-set-tab-icon { display: inline-flex; }
-.ambraia-set-tab-icon svg { width: 15px; height: 15px; }
+.ambraia-set-tab-icon svg { width: 17px; height: 17px; }
 .ambraia-set-tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); flex-shrink: 0; }
 .ambraia-set-tab-dot[data-status='idle'], .ambraia-set-tab-dot[data-status='syncing'] { background: var(--ob-green); }
 .ambraia-set-tab-dot[data-status='offline'], .ambraia-set-tab-dot[data-status='paused'], .ambraia-set-tab-dot[data-status='locked'], .ambraia-set-tab-dot[data-status='full'] { background: var(--ob-orange); }
 .ambraia-set-tab-dot.is-warning { background: var(--ob-red); }
 
 .ambraia-set-panel { min-height: 120px; }
-/* phones: icons + short labels, the bar scrolls sideways if needed */
-.is-mobile .ambraia-set-tabs-wrap { padding-top: 6px; }
-.is-mobile .ambraia-set-tab { height: 34px; padding: 0 12px; }
-@media (max-width: 560px) {
-	.ambraia-set-tabs-wrap { justify-content: flex-start; }
-	.ambraia-set-tab:not(.is-active) .ambraia-set-tab-label { display: none; }
+/* phones: icons + labels, the bar scrolls sideways smoothly */
+.is-mobile .ambraia-set-tabs-wrap,
+.is-phone .ambraia-set-tabs-wrap {
+	margin: 14px 0 16px 0 !important;
+	padding: 6px 0 !important;
+	position: relative !important;
+	z-index: 30 !important;
+	justify-content: flex-start !important;
+}
+.is-mobile .ambraia-set-tabs,
+.is-phone .ambraia-set-tabs {
+	touch-action: pan-x pan-y !important;
+	pointer-events: auto !important;
+	position: relative !important;
+	z-index: 31 !important;
+	width: auto !important;
+	max-width: 100% !important;
+}
+.is-mobile .ambraia-set-tab,
+.is-phone .ambraia-set-tab {
+	flex: 0 0 auto !important;
+	height: 40px !important;
+	min-height: 40px !important;
+	padding: 0 14px !important;
+	gap: 6px !important;
+	font-size: 14px !important;
+	touch-action: manipulation !important;
+	pointer-events: auto !important;
+	cursor: pointer !important;
+	-webkit-tap-highlight-color: transparent !important;
+}
+.is-mobile .ambraia-set-tab-icon svg,
+.is-phone .ambraia-set-tab-icon svg {
+	width: 17px !important;
+	height: 17px !important;
+}
+@media (max-width: 600px) {
+	.vertical-tab-content.ambraia-settings,
+	.modal.mod-settings .vertical-tab-content.ambraia-settings {
+		padding-top: max(54px, calc(var(--header-height, 48px) + 14px)) !important;
+	}
+	.ambraia-set-tabs-wrap {
+		margin: 12px 0 16px 0 !important;
+		padding: 4px 0 !important;
+		justify-content: flex-start !important;
+	}
+	.ambraia-set-tab {
+		height: 38px !important;
+		min-height: 38px !important;
+		padding: 0 12px !important;
+		font-size: 13.5px !important;
+	}
+	.ambraia-set-tab-label {
+		font-size: 13px !important;
+	}
 }
 
 /* text in Ambraia's settings can be selected and copied (the tab bar and buttons stay as they are) */
@@ -1179,17 +2283,17 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 body:has(.ambraia-settings:hover) .tooltip { display: none !important; }
 
 /* ------------------------------------------------------------------ settings: credits */
-.ambraia-set-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 28px 0 8px; padding: 12px 14px; border-radius: var(--radius-m, 8px); border-top: 1px solid var(--background-modifier-border); font-size: var(--font-ui-smaller); color: var(--text-muted); }
-.ambraia-set-footer-who { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.ambraia-set-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; width: 100%; margin: 28px 0 0; padding: 18px 4px 6px; border-radius: 0; border-top: 2px dashed color-mix(in srgb, var(--text-muted) 42%, transparent); font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.ambraia-set-footer-who { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; flex: none; }
 .ambraia-set-footer-name { color: var(--text-normal); font-weight: 600; font-size: var(--font-ui-small); }
 .ambraia-set-footer-by { color: var(--text-faint); }
-.ambraia-set-footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-left: auto; }
+.ambraia-set-footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-left: 6px; }
 .ambraia-set-footer-link { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: var(--radius-s, 6px); color: var(--text-muted) !important; text-decoration: none !important; white-space: nowrap; }
 .ambraia-set-footer-link:hover { background: var(--background-modifier-hover); color: var(--text-normal) !important; }
 .ambraia-set-footer-link-icon { display: inline-flex; }
 .ambraia-set-footer-link svg { width: 13px; height: 13px; }
 .ambraia-set-footer-link.ambraia-donate .ambraia-set-footer-link-icon { color: var(--color-red, #e5484d); }
-@media (max-width: 560px) { .ambraia-set-footer-links { margin-left: -8px; } }
+@media (max-width: 560px) { .ambraia-set-footer-links { margin-left: 0; } }
 .ambraia-set-reset { margin-top: 18px; border-top: 1px solid var(--background-modifier-border); padding-top: 14px; }
 
 /* ------------------------------------------------------------------ brand marks */
@@ -1207,27 +2311,106 @@ body:has(.ambraia-settings:hover) .tooltip { display: none !important; }
 .ambraia-provider .ambraia-provider-mark { grid-row: span 3; }
 .ambraia-ai-card-icon.has-mark { background: transparent !important; padding: 0; }
 .ambraia-ai-card-icon.has-mark .ambraia-brand { width: 100%; height: 100%; }
-.ambraia-ai-model-row .setting-item-name { display: flex; align-items: center; }
+.ambraia-ai-model-row { align-items: center; }
+.ambraia-ai-model-row .setting-item-name { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.ambraia-ai-model-row .setting-item-info { flex: 1 1 auto; }
+.ambraia-ai-model-row .ambraia-brand { width: 22px; height: 22px; border-radius: 6px; }
+.ambraia-badge { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; background: var(--background-modifier-active-hover, rgba(var(--interactive-accent-rgb), 0.12)); color: var(--interactive-accent); margin-left: 6px; }
+.ambraia-settings-details { margin: 8px 0; border: 1px solid var(--background-modifier-border); border-radius: 8px; padding: 6px 12px; background: var(--background-secondary-alt); }
+.ambraia-settings-details > summary { cursor: pointer; color: var(--text-muted); font-size: var(--font-ui-small); font-weight: 500; padding: 4px 0; list-style: none; display: flex; align-items: center; gap: 6px; }
+.ambraia-settings-details > summary::-webkit-details-marker { display: none; }
+.ambraia-settings-details > summary::before { content: ''; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 0.12s; margin: 0 4px 0 2px; }
+.ambraia-settings-details[open] > summary::before { transform: rotate(45deg); }
+.ambraia-settings-details > summary:hover { color: var(--text-normal); }
+.ambraia-settings-details .setting-item { border-top: 1px solid var(--background-modifier-border); padding: 8px 0; }
 .trademark-note, .ambraia-trademark { font-size: 11px; color: var(--text-faint); margin-top: 8px; }
 
 /* ------------------------------------------------------------------ sync: service cards */
-.ambraia-target { border: 1px solid var(--background-modifier-border); border-radius: 14px; padding: 4px 14px 8px; margin: 10px 0 12px; background: var(--background-primary); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); position: relative; overflow: hidden; }
-.ambraia-target::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--ambraia-provider, var(--interactive-accent)); opacity: 0.85; }
+.ambraia-target {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 14px;
+	padding: 10px 18px 14px;
+	margin: 12px 0 16px;
+	background: var(--background-secondary);
+	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+	position: relative;
+	overflow: hidden;
+}
+.ambraia-target::before {
+	content: '';
+	position: absolute;
+	inset: 0 0 auto 0;
+	height: 3.5px;
+	background: var(--ambraia-provider, var(--interactive-accent));
+	opacity: 0.95;
+}
 .ambraia-target .setting-item { border-top: none; padding: 10px 0; }
-.ambraia-target .ambraia-target-head { gap: 12px; padding-top: 14px; }
+.ambraia-target .ambraia-target-head { gap: 14px; padding-top: 14px; }
 .ambraia-target-head .setting-item-name { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: var(--font-ui-medium); }
-.ambraia-target-mark { width: 38px; height: 38px; border-radius: 11px; }
-.ambraia-target-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
-.ambraia-chip { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--background-secondary); color: var(--text-muted); font-size: 11.5px; max-width: 100%; }
+.ambraia-target-lock { display: inline-flex; align-items: center; justify-content: center; margin-left: auto; padding: 3px 6px; border-radius: 6px; }
+.ambraia-target-lock svg { width: 15px; height: 15px; }
+.ambraia-target-lock.is-locked { color: var(--ob-green); background: color-mix(in srgb, var(--ob-green) 14%, transparent); }
+.ambraia-target-lock.is-unlocked { color: var(--text-faint); background: var(--background-secondary); }
+.ambraia-target-mark { width: 40px; height: 40px; border-radius: 12px; }
+.ambraia-target-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.ambraia-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 24px;
+	padding: 0 10px;
+	border-radius: 999px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	color: var(--text-normal);
+	font-size: 12px;
+	font-weight: 500;
+	max-width: 100%;
+}
 .ambraia-chip span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ambraia-chip-icon { display: inline-flex; }
-.ambraia-chip-icon svg { width: 12px; height: 12px; }
-.ambraia-chip.mod-ok { color: var(--color-green, #2e9e5b); background: rgba(46, 158, 91, 0.1); }
-.ambraia-chip.mod-warn { color: var(--color-orange, #d9822b); background: rgba(217, 130, 43, 0.1); }
+.ambraia-chip-icon svg { width: 13px; height: 13px; }
+.ambraia-chip.mod-ok {
+	color: #3fb950;
+	background: rgba(46, 160, 67, 0.15);
+	border-color: rgba(46, 160, 67, 0.35);
+	font-weight: 600;
+}
+.ambraia-chip.mod-warn {
+	color: var(--color-orange, #d9822b);
+	background: rgba(217, 130, 43, 0.15);
+	border-color: rgba(217, 130, 43, 0.35);
+	font-weight: 600;
+}
+.ambraia-target-space-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-top: 4px;
+	flex-wrap: wrap;
+}
+.ambraia-space-meter {
+	width: 100%;
+	max-width: 220px;
+	height: 6px;
+	border-radius: 999px;
+	background: var(--background-modifier-border);
+	overflow: hidden;
+}
+.ambraia-space-meter-fill {
+	height: 100%;
+	border-radius: 999px;
+	background: var(--interactive-accent);
+	transition: width 0.3s ease;
+}
+.ambraia-space-meter-fill.mod-low {
+	background: var(--color-orange, #d9822b);
+}
 .ambraia-target-row { border-top: 1px solid var(--background-modifier-border) !important; }
-.ambraia-target .ambraia-settings-adv { margin: 4px 0 2px; }
-.ambraia-role-chip { display: inline-block; margin-left: 8px; padding: 0 7px; height: 18px; line-height: 18px; border-radius: 999px; font-size: 10.5px; font-weight: 600; vertical-align: 1px; background: var(--background-modifier-hover); color: var(--text-muted); }
-.ambraia-role-chip.is-unverified { background: rgba(var(--color-orange-rgb), 0.16); color: var(--text-warning); }
+.ambraia-target .ambraia-settings-adv { margin: 6px 0 2px; }
+.ambraia-role-chip { display: inline-block; margin-left: 8px; padding: 0 8px; height: 20px; line-height: 20px; border-radius: 999px; font-size: 11px; font-weight: 600; vertical-align: 1px; background: var(--background-modifier-hover); color: var(--text-muted); }
+.ambraia-role-chip.is-unverified { background: rgba(var(--color-orange-rgb), 0.18); color: var(--text-warning); border: 1px solid rgba(var(--color-orange-rgb), 0.3); }
 .ambraia-device-remove { margin-left: auto; }
 .ambraia-set-group-title .ambraia-help-btn { vertical-align: middle; margin-left: 4px; }
 
@@ -1291,7 +2474,7 @@ body:has(.ambraia-settings:hover) .tooltip { display: none !important; }
 
 /* ------------------------------------------------------------------ ribbon shortcuts */
 .ambraia-ribbon-custom svg { width: var(--icon-size); height: var(--icon-size); }
-.ambraia-set-status-card .ambraia-set-status-row .ambraia-settings-status { flex: 1 1 auto; min-width: 0; }
+.ambraia-set-status-card .ambraia-set-status-row .ambraia-settings-status { flex: 0 1 auto; min-width: 0; }
 
 /* pairing: code window */
 .ambraia-pair-steps { margin: 0 0 12px; padding-inline-start: 1.3em; line-height: 1.5; }
@@ -1309,18 +2492,44 @@ body:has(.ambraia-settings:hover) .tooltip { display: none !important; }
 .ambraia-pair-wait-title { font-weight: 600; color: var(--text-normal); margin-bottom: 4px; }
 
 /* device list */
-.ambraia-device-list { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 8px; }
-.ambraia-device { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 8px; }
-.ambraia-device:hover { background: var(--background-modifier-hover); }
-.ambraia-device.is-self { background: var(--background-secondary); }
-.ambraia-device-icon { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; background: var(--background-modifier-hover); color: var(--text-muted); }
+.ambraia-device-list { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 10px; }
+.ambraia-device {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 10px 14px;
+	border-radius: 10px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+.ambraia-device:hover {
+	background: var(--background-modifier-hover);
+	border-color: var(--background-modifier-border-hover, var(--text-faint));
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
+}
+.ambraia-device.is-self {
+	background: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-primary));
+	border-color: color-mix(in srgb, var(--interactive-accent) 40%, var(--background-modifier-border));
+}
+.ambraia-device-icon {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 34px;
+	height: 34px;
+	border-radius: 9px;
+	background: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-secondary));
+	color: var(--interactive-accent);
+}
 .ambraia-device-icon svg { width: 18px; height: 18px; }
 .ambraia-device-text { flex: 1 1 auto; min-width: 0; }
-.ambraia-device-name { font-size: var(--font-ui-small); font-weight: 500; overflow-wrap: anywhere; }
-.ambraia-device-meta { font-size: var(--font-ui-smaller); color: var(--text-muted); margin-top: 1px; }
-.ambraia-device-meta.mod-warning { color: var(--text-warning); }
+.ambraia-device-name { font-size: var(--font-ui-small); font-weight: 600; color: var(--text-normal); overflow-wrap: anywhere; }
+.ambraia-device-meta { font-size: var(--font-ui-smaller); color: var(--text-muted); margin-top: 2px; }
+.ambraia-device-meta.mod-warning { color: var(--text-warning); font-weight: 500; }
 .ambraia-device > .clickable-icon { flex: 0 0 auto; }
-.ambraia-device-empty { padding: 8px 10px; font-size: var(--font-ui-small); color: var(--text-muted); }
+.ambraia-device-empty { padding: 10px 12px; font-size: var(--font-ui-small); color: var(--text-muted); background: var(--background-primary); border-radius: 8px; border: 1px dashed var(--background-modifier-border); }
 .ambraia-device-note { font-size: var(--font-ui-smaller); color: var(--text-muted); padding: 2px 10px 8px; line-height: 1.45; }
 .ambraia-provider:not(.is-disabled):hover, .ambraia-provider:focus-visible { border-color: color-mix(in srgb, var(--ambraia-provider, var(--interactive-accent)) 55%, var(--ob-border)) !important; }
 
@@ -1328,12 +2537,6 @@ body:has(.ambraia-settings:hover) .tooltip { display: none !important; }
 .ambraia-share-modal .modal-content { display: flex; flex-direction: column; gap: var(--size-4-2); }
 .ambraia-share-section { font-weight: var(--font-semibold); color: var(--text-muted); font-size: var(--font-ui-small); text-transform: uppercase; letter-spacing: .04em; margin-top: var(--size-4-2); }
 .ambraia-share-list { display: flex; flex-direction: column; gap: var(--size-2-2); }
-.ambraia-share-row { display: flex; align-items: center; gap: var(--size-4-2); padding: var(--size-2-3) var(--size-4-2); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); }
-.ambraia-share-row-icon { color: var(--text-muted); display: flex; }
-.ambraia-share-row-text { flex: 1; min-width: 0; }
-.ambraia-share-row-title { font-weight: var(--font-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ambraia-share-row-meta { color: var(--text-muted); font-size: var(--font-ui-smaller); }
-.ambraia-share-row-actions { display: flex; gap: var(--size-2-1); flex-shrink: 0; }
 .ambraia-share-chip { display: inline-block; margin-inline-start: var(--size-2-2); padding: 0 var(--size-2-2); border-radius: var(--radius-s); background: var(--background-modifier-hover); color: var(--text-muted); font-size: var(--font-ui-smaller); font-weight: normal; }
 .ambraia-share-kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--size-4-2); }
 .ambraia-share-kind { display: flex; gap: var(--size-4-2); padding: var(--size-4-3); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); cursor: pointer; }
@@ -1347,7 +2550,6 @@ body:has(.ambraia-settings:hover) .tooltip { display: none !important; }
 .ambraia-share-note p { margin: 0; }
 .ambraia-share-status { color: var(--text-muted); font-size: var(--font-ui-small); min-height: 1.2em; }
 .ambraia-share-status:empty { display: none; }
-.ambraia-share-result { display: flex; gap: var(--size-4-2); }
 .ambraia-share-link { width: 100%; font-family: var(--font-monospace); font-size: var(--font-ui-small); }
 .ambraia-share-tips { color: var(--text-muted); font-size: var(--font-ui-small); margin: 0; padding-inline-start: var(--size-4-5); }
 .ambraia-share-empty { color: var(--text-muted); text-align: center; padding: var(--size-4-6) 0; }
@@ -1396,11 +2598,57 @@ body:not(.is-mobile) .mod-right-split .ambraia-ai-composer { margin-bottom: 4px 
 .ambraia-calv-year, .ambraia-calv-month-caret { flex: none; }
 /* month / year picker: under the title, with "Today" and the guide at the bottom */
 .ambraia-calv-title .ambraia-calv-pop { top: calc(100% + 6px); left: 50%; transform: translateX(-50%); }
-.ambraia-calv-pop-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ob-border, var(--background-modifier-border)); }
-.ambraia-calv-pop-today { height: 26px; padding: 0 12px; border-radius: 7px; font-size: 12.5px; font-weight: 500; background: var(--ob-hover, var(--background-modifier-hover)); box-shadow: none; border: none; color: var(--text-normal); cursor: pointer; }
+.ambraia-calv-pop-foot { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; align-items: center; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ob-border, var(--background-modifier-border)); }
+.ambraia-calv-pop-foot-spacer { min-width: 0; }
+.ambraia-calv-pop-today { grid-column: 2; justify-self: center; height: 28px; padding: 0 14px; border-radius: 7px; font-size: 12.5px; font-weight: 500; background: var(--ob-hover, var(--background-modifier-hover)); box-shadow: none; border: none; color: var(--text-normal); cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; }
 .ambraia-calv-pop-today:hover { color: var(--ob-blue, var(--interactive-accent)); }
-.ambraia-calv-pop-help { height: 26px; width: 26px; padding: 0; background: transparent; box-shadow: none; color: var(--text-faint); }
-.ambraia-calv-pop-help svg { width: 15px; height: 15px; }
+.ambraia-calv-pop-help { grid-column: 3; justify-self: end; height: 28px; width: 28px; padding: 0; background: transparent; box-shadow: none; border: none; color: var(--text-faint); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.ambraia-calv-pop-help:hover { color: var(--text-normal); }
+.ambraia-calv-pop-help svg { width: 16px; height: 16px; }
+
+/* Responsive adjustments for mobile phone and tablet */
+.is-mobile .ambraia-calendar,
+.is-phone .ambraia-calendar {
+	padding: 8px 10px 16px;
+}
+.is-mobile .ambraia-calv-pop,
+.is-phone .ambraia-calv-pop {
+	width: min(250px, calc(100vw - 20px));
+}
+.is-mobile .ambraia-calv-pop-grid button,
+.is-phone .ambraia-calv-pop-grid button {
+	height: 36px;
+	font-size: 13px;
+}
+.is-mobile .ambraia-calv-pop-today,
+.is-phone .ambraia-calv-pop-today {
+	height: 32px;
+	padding: 0 16px;
+	font-size: 13px;
+}
+.is-mobile .ambraia-calv-pop-help,
+.is-phone .ambraia-calv-pop-help {
+	height: 32px;
+	width: 32px;
+}
+.is-mobile .ambraia-calv-head .ambraia-calv-btn,
+.is-phone .ambraia-calv-head .ambraia-calv-btn {
+	min-width: 32px;
+	min-height: 32px;
+}
+.is-mobile .ambraia-calv-month,
+.is-phone .ambraia-calv-month {
+	padding: 6px 10px;
+}
+.is-mobile .ambraia-calv-day,
+.is-phone .ambraia-calv-day {
+	min-height: 40px;
+}
+.is-mobile .ambraia-calv-action,
+.is-phone .ambraia-calv-action {
+	height: 34px;
+	font-size: 13px;
+}
 /* dots: one blue per task or page (max 3), three red when there are more */
 .ambraia-calv-dot.is-busy { background: var(--ob-blue, var(--interactive-accent)); }
 .ambraia-calv-dot.is-full { background: var(--ob-red, var(--color-red)); }
@@ -1411,17 +2659,25 @@ body:not(.is-mobile) .mod-right-split .ambraia-ai-composer { margin-bottom: 4px 
 .ambraia-calv-quick-add:hover { color: var(--ob-blue, var(--interactive-accent)); background: var(--ob-hover, var(--background-modifier-hover)); }
 .ambraia-calv-quick-add svg { width: 15px; height: 15px; }
 
-/* ---------- sharing: cards */
-.ambraia-share-modal { width: min(640px, 94vw); }
-.ambraia-share-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.ambraia-share-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex: none; border-radius: 9px; color: var(--interactive-accent); background: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-primary)); }
-.ambraia-share-title-icon svg { width: 17px; height: 17px; }
-.ambraia-share-title-main { font-weight: 600; font-size: var(--font-ui-medium); line-height: 1.25; }
-.ambraia-share-title-sub { font-size: var(--font-ui-smaller); color: var(--text-muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ambraia-share-intro { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--radius-m); background: var(--background-secondary); color: var(--text-muted); font-size: var(--font-ui-small); line-height: 1.45; }
-.ambraia-share-intro-icon { display: inline-flex; color: var(--color-green, var(--interactive-accent)); flex: none; padding-top: 1px; }
+/* ---------- sharing: cards & modal redesign */
+.ambraia-share-modal { width: min(620px, 94vw); }
+.ambraia-share-modal .modal-content { display: flex; flex-direction: column; gap: 14px; }
+.ambraia-share-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.ambraia-share-title-icon {
+	display: inline-flex; align-items: center; justify-content: center;
+	width: 36px; height: 36px; flex: none; border-radius: 8px;
+	color: var(--interactive-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+}
+.ambraia-share-title-icon svg { width: 18px; height: 18px; }
+.ambraia-share-title-main { font-weight: 600; font-size: 16px; line-height: 1.3; color: var(--text-normal); }
+.ambraia-share-title-sub { font-size: 13px; color: var(--text-muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
+
+.ambraia-share-intro { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--radius-m); background: var(--background-secondary); color: var(--text-muted); font-size: var(--font-ui-small); line-height: 1.45; border: 1px solid var(--background-modifier-border); }
+.ambraia-share-intro-icon { display: inline-flex; color: var(--interactive-accent); flex: none; padding-top: 2px; }
 .ambraia-share-intro-icon svg { width: 16px; height: 16px; }
-.ambraia-share-card { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-l, 10px); background: var(--background-primary); overflow: hidden; }
+
+.ambraia-share-card { border: 1px solid var(--background-modifier-border); border-radius: 10px; background: var(--background-primary); overflow: hidden; }
 .ambraia-share-card-head { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px 4px; }
 .ambraia-share-card-icon { display: inline-flex; color: var(--text-muted); flex: none; padding-top: 2px; }
 .ambraia-share-card-icon svg { width: 16px; height: 16px; }
@@ -1431,13 +2687,15 @@ body:not(.is-mobile) .mod-right-split .ambraia-ai-composer { margin-bottom: 4px 
 .ambraia-share-card-body { padding: 0 14px 12px; }
 .ambraia-share-card-body > .setting-item { padding: 8px 0; border-top: 1px solid var(--background-modifier-border); }
 .ambraia-share-card-body > .setting-item:first-child { border-top: none; }
+
 .ambraia-share-when { margin: 6px 0 0; padding: 8px 10px; border-radius: var(--radius-s); background: var(--background-secondary); font-size: var(--font-ui-small); color: var(--text-normal); }
 .ambraia-share-limits { display: flex; gap: 8px; margin-top: 8px; font-size: var(--font-ui-smaller); color: var(--text-muted); line-height: 1.45; }
 .ambraia-share-limits-icon { display: inline-flex; flex: none; padding-top: 2px; color: var(--text-faint); }
 .ambraia-share-limits-icon svg { width: 14px; height: 14px; }
 .ambraia-share-limits ul { margin: 0; padding-inline-start: 16px; }
 .ambraia-share-limits li { margin: 1px 0; }
-.ambraia-share-profile { border-radius: var(--radius-m); padding: 4px 12px; margin: 8px 0 0; background: var(--background-primary-alt, var(--background-secondary)); }
+
+.ambraia-share-profile { border-radius: var(--radius-m); padding: 4px 12px; margin: 8px 0 0; background: var(--background-primary-alt, var(--background-secondary)); border: 1px solid var(--background-modifier-border); }
 .ambraia-share-profile-top { display: flex; align-items: center; gap: 8px; padding: 6px 0 2px; }
 .ambraia-share-profile-icon { display: inline-flex; color: var(--text-muted); flex: none; }
 .ambraia-share-profile-icon svg { width: 15px; height: 15px; }
@@ -1447,32 +2705,66 @@ body:not(.is-mobile) .mod-right-split .ambraia-ai-composer { margin-bottom: 4px 
 .ambraia-share-add { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; height: 30px; padding: 0 12px; border-radius: 8px; border: 1px dashed var(--background-modifier-border-hover, var(--background-modifier-border)); background: transparent; box-shadow: none; color: var(--text-muted); cursor: pointer; }
 .ambraia-share-add:hover { color: var(--text-normal); border-style: solid; background: var(--background-modifier-hover); }
 .ambraia-share-add svg { width: 14px; height: 14px; }
+
 .ambraia-share-footer { position: sticky; bottom: calc(-1 * var(--size-4-4, 16px)); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; margin: 4px calc(-1 * var(--size-4-4, 16px)) calc(-1 * var(--size-4-4, 16px)); padding: 12px var(--size-4-4, 16px); background: var(--background-primary); border-top: 1px solid var(--background-modifier-border); }
 .ambraia-share-footer .ambraia-share-status { flex: 1 1 200px; min-width: 0; }
 .ambraia-share-footer-buttons { display: flex; gap: 8px; margin-left: auto; }
-.ambraia-share-result { display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: var(--radius-l, 10px); border: 1px solid color-mix(in srgb, var(--color-green, #2f9e44) 35%, transparent); background: color-mix(in srgb, var(--color-green, #2f9e44) 7%, var(--background-primary)); }
-.ambraia-share-result-head { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-.ambraia-share-result-icon { display: inline-flex; color: var(--color-green, #2f9e44); }
-.ambraia-share-result-icon svg { width: 17px; height: 17px; }
-.ambraia-share-result-line { display: flex; gap: 8px; }
-.ambraia-share-result-line button { display: inline-flex; align-items: center; gap: 6px; flex: none; }
-.ambraia-share-result-line button svg { width: 14px; height: 14px; }
+
+/* Share result card */
+.ambraia-share-result { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 10px; background: var(--background-secondary); border: 1px solid var(--background-modifier-border); }
+.ambraia-share-result-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; color: var(--text-normal); }
+.ambraia-share-result-icon { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: rgba(var(--color-green-rgb, 46, 160, 67), 0.15); color: var(--color-green, #2ea043); }
+.ambraia-share-result-icon svg { width: 14px; height: 14px; }
+.ambraia-share-result-line { display: flex; align-items: center; gap: 8px; }
+.ambraia-share-result-input-wrap { flex: 1; min-width: 0; display: flex; align-items: center; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 8px; padding: 0 10px; transition: border-color 0.15s ease; }
+.ambraia-share-result-input-wrap:focus-within { border-color: var(--interactive-accent); }
+.ambraia-share-input-icon { display: inline-flex; color: var(--text-muted); margin-right: 6px; }
+.ambraia-share-input-icon svg { width: 14px; height: 14px; }
+.ambraia-share-link { flex: 1; min-width: 0; border: none !important; background: transparent !important; box-shadow: none !important; padding: 8px 0 !important; font-family: var(--font-monospace); font-size: 12px; color: var(--text-normal); }
+.ambraia-share-copy-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 34px; padding: 0 14px; border-radius: 8px; font-size: 12px; font-weight: 500; transition: all 0.15s ease; }
+.ambraia-share-copy-btn.is-copied { background: var(--color-green, #2ea043) !important; color: white !important; }
+.ambraia-share-copy-btn svg { width: 14px; height: 14px; }
+
+.ambraia-share-tips-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); }
+.ambraia-share-tip-row { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--text-muted); line-height: 1.4; }
+.ambraia-share-tip-icon { display: inline-flex; color: var(--text-muted); padding-top: 2px; flex-shrink: 0; }
+.ambraia-share-tip-icon svg { width: 13px; height: 13px; }
+.ambraia-share-tip-text { flex: 1; }
+
 .ambraia-share-linkinfo { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .ambraia-share-linkinfo .ambraia-share-chip { margin: 0; }
 .ambraia-share-copy-small { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; margin-left: auto; font-size: var(--font-ui-smaller); }
 .ambraia-share-copy-small svg { width: 13px; height: 13px; }
 .ambraia-share-revoked { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: var(--radius-m); background: rgba(var(--color-red-rgb), 0.08); color: var(--color-red); font-size: var(--font-ui-small); }
-.ambraia-share-row { flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 12px; border-radius: var(--radius-l, 10px); background: var(--background-primary); }
+
+/* Share row redesign */
+.ambraia-share-row { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 14px; border-radius: 10px; background: var(--background-secondary); border: 1px solid var(--background-modifier-border); transition: border-color 0.15s ease; }
 .ambraia-share-row:hover { border-color: var(--background-modifier-border-hover, var(--background-modifier-border)); }
-.ambraia-share-row.is-ended { opacity: 0.65; }
+.ambraia-share-row.is-ended { opacity: 0.6; }
 .ambraia-share-row-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.ambraia-share-row-actions .clickable-icon { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
-.ambraia-share-profiles { display: flex; flex-wrap: wrap; gap: 6px; padding-inline-start: 30px; }
-.ambraia-share-pchip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 8px; border-radius: 999px; background: var(--background-modifier-hover); font-size: var(--font-ui-smaller); }
+.ambraia-share-row-icon { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); color: var(--text-muted); flex-shrink: 0; }
+.ambraia-share-row-icon svg { width: 15px; height: 15px; }
+.ambraia-share-row-text { flex: 1; min-width: 0; }
+.ambraia-share-row-title { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; color: var(--text-normal); }
+.ambraia-share-chip { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 12px; font-size: 11px; font-weight: 500; letter-spacing: 0.02em; }
+.ambraia-share-chip.is-ok { background: rgba(var(--color-green-rgb, 46, 160, 67), 0.14); color: var(--color-green, #2ea043); }
+.ambraia-share-chip.is-warn { background: rgba(var(--color-orange-rgb, 217, 119, 6), 0.14); color: var(--color-orange, #d97706); }
+.ambraia-share-row-meta { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+
+.ambraia-share-row-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.ambraia-share-row-actions .clickable-icon { width: 30px; height: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--text-muted) !important; background: transparent !important; border: none !important; box-shadow: none !important; transition: all 0.15s ease; }
+.ambraia-share-row-actions .clickable-icon:hover { color: var(--text-normal) !important; background: var(--background-modifier-hover) !important; }
+.ambraia-share-row-actions .clickable-icon.mod-danger,
+.ambraia-share-row-actions .clickable-icon.mod-warning { background: transparent !important; color: var(--text-muted) !important; border: none !important; box-shadow: none !important; }
+.ambraia-share-row-actions .clickable-icon.mod-danger:hover,
+.ambraia-share-row-actions .clickable-icon.mod-warning:hover { color: var(--color-red, #e05252) !important; background: rgba(var(--color-red-rgb, 224, 82, 82), 0.14) !important; }
+
+.ambraia-share-profiles { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; padding-inline-start: 42px; }
+.ambraia-share-pchip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 10px; border-radius: 6px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); font-size: 12px; }
 .ambraia-share-pchip-icon { display: inline-flex; color: var(--text-muted); }
 .ambraia-share-pchip-icon svg { width: 12px; height: 12px; }
 .ambraia-share-pchip-name { font-weight: 600; color: var(--text-normal); }
-.ambraia-share-pchip-meta { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ambraia-share-pchip-meta { color: var(--text-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- template gallery: calmer, more "document" look */
 .ambraia-tpl-modal { border-radius: 14px; overflow: hidden; }
@@ -1510,24 +2802,572 @@ body.ambraia-minimal .nav-files-container .tree-item-children::before, body.ambr
 }
 body:not(.show-indentation-guide) .nav-files-container .tree-item-children::before { display: none; }
 
-/* ---------- minimal interface: quieter, Notion-like surfaces */
-body.ambraia-minimal .markdown-rendered, body.ambraia-minimal .markdown-source-view.mod-cm6 .cm-content { line-height: 1.6; }
-body.ambraia-minimal .inline-title { font-weight: 700; font-size: 2.2em; }
-body.ambraia-minimal .markdown-rendered h1, body.ambraia-minimal .HyperMD-header-1 { font-weight: 700; }
-body.ambraia-minimal .markdown-rendered h2, body.ambraia-minimal .HyperMD-header-2, body.ambraia-minimal .markdown-rendered h3, body.ambraia-minimal .HyperMD-header-3 { font-weight: 650; }
-body.ambraia-minimal .markdown-rendered blockquote { border-inline-start: 3px solid currentColor; padding: 2px 14px; color: var(--text-normal); }
-body.ambraia-minimal .markdown-rendered code, body.ambraia-minimal .cm-inline-code { border-radius: 4px; padding: 0.15em 0.35em; color: #eb5757; background: var(--obn-hover, rgba(135, 131, 120, 0.15)); }
-body.ambraia-minimal.theme-dark .markdown-rendered code, body.ambraia-minimal.theme-dark .cm-inline-code { color: #ff7369; }
-body.ambraia-minimal .markdown-rendered pre { border-radius: 6px; border: none; background: var(--obn-hover, var(--background-secondary)); }
-body.ambraia-minimal .markdown-rendered table { border-collapse: collapse; }
-body.ambraia-minimal .markdown-rendered th, body.ambraia-minimal .markdown-rendered td { border-color: var(--obn-line, var(--background-modifier-border)); }
-body.ambraia-minimal .markdown-rendered th { font-weight: 600; color: var(--text-muted); background: transparent; }
-body.ambraia-minimal .markdown-rendered hr, body.ambraia-minimal .hr { border-color: var(--obn-line, var(--background-modifier-border)); }
-body.ambraia-minimal .callout { border-radius: 6px; }
-body.ambraia-minimal input[type='checkbox'].task-list-item-checkbox { border-radius: 3px; }
-body.ambraia-minimal .status-bar { border: none; background: transparent; color: var(--text-faint); }
-body.ambraia-minimal .status-bar-item:hover { color: var(--text-muted); }
-body.ambraia-minimal .modal { border-radius: 12px; border: 1px solid var(--obn-line, var(--background-modifier-border)); box-shadow: var(--obn-float); }
-body.ambraia-minimal .vertical-tab-nav-item { border-radius: var(--obn-radius-s, 6px); }
 .ambraia-ai-google { margin: 6px 0 2px; font-size: var(--font-ui-smaller); color: var(--text-muted); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .ambraia-ai-google-frame { width: 100%; height: 64px; border: 0; border-radius: var(--radius-m); background: transparent; color-scheme: normal; }
+
+/* agenda layout & empty card */
+.ambraia-calv-agenda-head-right {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.ambraia-calv-add-btn {
+	width: 26px;
+	height: 26px;
+	border-radius: 6px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--text-muted);
+	background: var(--background-modifier-form-field);
+	cursor: pointer;
+	border: 1px solid var(--background-modifier-border);
+	transition: all 0.15s ease;
+}
+.ambraia-calv-add-btn:hover {
+	color: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+	background: var(--background-modifier-hover);
+}
+.ambraia-calv-add-btn svg {
+	width: 14px;
+	height: 14px;
+}
+
+.ambraia-calv-empty-card {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	padding: 24px 16px;
+	margin: 8px 0;
+	border-radius: 10px;
+	background: var(--background-primary-alt);
+	border: 1px solid var(--background-modifier-border);
+	text-align: center;
+	gap: 8px;
+}
+.ambraia-calv-empty-icon {
+	color: var(--text-faint);
+	display: inline-flex;
+	opacity: 0.6;
+}
+.ambraia-calv-empty-icon svg {
+	width: 32px;
+	height: 32px;
+}
+.ambraia-calv-empty-text {
+	font-size: 13px;
+	color: var(--text-muted);
+	font-weight: 500;
+}
+.ambraia-calv-empty-btn {
+	margin-top: 4px;
+	height: 28px;
+	padding: 0 12px;
+	font-size: 12px;
+	border-radius: 6px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+	color: var(--text-normal);
+	cursor: pointer;
+	transition: all 0.15s ease;
+}
+.ambraia-calv-empty-btn:hover {
+	background: var(--background-modifier-hover);
+	color: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+}
+
+input.is-invalid {
+	border-color: var(--text-error) !important;
+	box-shadow: 0 0 0 2px var(--background-modifier-error) !important;
+}
+
+/* target card & sync redesign */
+.ambraia-target {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 12px;
+	padding: 4px 16px 12px;
+	margin: 12px 0;
+	background: var(--background-secondary);
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
+}
+.ambraia-target-tools-row .setting-item-control {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.ambraia-setup-subhead {
+	margin: 4px 0 12px;
+}
+.ambraia-setup-lead {
+	font-size: 13.5px;
+	color: var(--text-muted);
+	margin-bottom: 16px;
+	line-height: 1.5;
+}
+.ambraia-key-ack {
+	margin: 14px 0;
+	padding: 12px 14px;
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--color-orange, #d9822b) 10%, var(--background-secondary));
+	border: 1px solid color-mix(in srgb, var(--color-orange, #d9822b) 30%, transparent);
+}
+.ambraia-key-ack-warn {
+	display: flex;
+	gap: 10px;
+	align-items: flex-start;
+	font-size: 12.5px;
+	line-height: 1.5;
+	color: var(--text-normal);
+}
+.ambraia-key-ack-icon {
+	color: var(--color-orange, #d9822b);
+	flex-shrink: 0;
+	display: inline-flex;
+	margin-top: 2px;
+}
+.ambraia-key-ack-icon svg {
+	width: 18px;
+	height: 18px;
+}
+
+/* ---------- Strength meter levels (no inline styles) */
+.ambraia-meter-bar.is-lvl-0 { width: 24px; }
+.ambraia-meter-bar.is-lvl-1 { width: 48px; }
+.ambraia-meter-bar.is-lvl-2 { width: 72px; }
+.ambraia-meter-bar.is-lvl-3 { width: 96px; }
+.ambraia-meter-bar.is-lvl-4 { width: 120px; }
+
+/* ---------- Binary Protection Cards & Permanent Badge */
+.ambraia-protection-grid {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 10px;
+	margin: 12px 0 14px;
+}
+.ambraia-protection-card {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 14px;
+	border-radius: 10px;
+	border: 1px solid var(--ob-border);
+	background: var(--background-primary);
+	cursor: pointer;
+	transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.ambraia-protection-card:hover {
+	background: var(--ob-hover);
+}
+.ambraia-protection-card.is-selected {
+	border-color: var(--interactive-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 6%, var(--background-primary));
+	box-shadow: 0 0 0 1px color-mix(in srgb, var(--interactive-accent) 40%, transparent);
+}
+.ambraia-protection-head {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	flex-wrap: wrap;
+}
+.ambraia-protection-icon {
+	display: inline-flex;
+	color: var(--text-muted);
+}
+.ambraia-protection-card.is-selected .ambraia-protection-icon {
+	color: var(--interactive-accent);
+}
+.ambraia-protection-title {
+	font-weight: 600;
+	font-size: 14px;
+	color: var(--text-normal);
+}
+.ambraia-protection-badge {
+	font-size: 11px;
+	font-weight: 600;
+	padding: 2px 7px;
+	border-radius: 999px;
+	background: var(--ob-green-bg);
+	color: var(--ob-green);
+}
+.ambraia-protection-desc {
+	font-size: 12.5px;
+	line-height: 1.45;
+	color: var(--text-muted);
+}
+.ambraia-protection-box {
+	margin-top: 8px;
+}
+.ambraia-protect-banner {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 12px;
+	border-radius: 8px;
+	background: var(--ob-green-bg);
+	color: var(--ob-green);
+	font-weight: 600;
+	font-size: 13px;
+	margin-bottom: 12px;
+}
+.ambraia-inline-badge {
+	margin-left: 8px;
+	vertical-align: middle;
+}
+
+/* ---------- 1-Click 5-Minute Pairing Link & Redeem UI */
+.ambraia-pair-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	margin-bottom: 10px;
+}
+.ambraia-pair-live {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	padding: 4px 10px;
+	border-radius: 999px;
+	font-size: 12px;
+	font-weight: 600;
+	background: var(--ob-blue-bg);
+	color: var(--ob-blue);
+}
+.ambraia-pair-live.is-expired {
+	background: var(--ob-red-bg);
+	color: var(--ob-red);
+}
+.ambraia-pair-pulse {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: currentColor;
+	animation: ambraia-pulse 1.5s ease-in-out infinite;
+}
+.ambraia-pair-live.is-expired .ambraia-pair-pulse {
+	animation: none;
+}
+@keyframes ambraia-pulse {
+	0%, 100% { opacity: 1; transform: scale(1); }
+	50% { opacity: 0.4; transform: scale(0.85); }
+}
+.ambraia-pair-link-box {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 10px;
+	border-radius: 9px;
+	border: 1px solid var(--ob-border);
+	background: var(--background-secondary);
+	margin: 10px 0 14px;
+}
+.ambraia-pair-url {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 12px;
+	color: var(--text-muted);
+	user-select: all;
+}
+.ambraia-pair-copy {
+	flex: 0 0 auto;
+}
+.ambraia-pair-qr-wrap {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+	padding: 14px;
+	border-radius: 10px;
+	border: 1px solid var(--ob-border);
+	background: var(--background-primary);
+	margin: 10px 0 12px;
+}
+.ambraia-qr-svg {
+	display: block;
+	background: #ffffff;
+	padding: 6px;
+	border-radius: 8px;
+	border: 1px solid var(--ob-border);
+	max-width: 100%;
+	height: auto;
+}
+.ambraia-pair-qr-caption {
+	font-size: 12px;
+	color: var(--text-muted);
+	text-align: center;
+}
+.ambraia-pair-pin-box {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 10px 14px;
+	border-radius: 9px;
+	border: 1px solid var(--ob-border);
+	background: var(--ob-yellow-bg);
+	margin: 10px 0;
+}
+.ambraia-pair-pin-label {
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--text-normal);
+}
+.ambraia-pair-pin-value {
+	font-family: var(--font-monospace);
+	font-size: 18px;
+	font-weight: 700;
+	letter-spacing: 0.1em;
+	color: var(--text-normal);
+	user-select: all;
+}
+.ambraia-redeem-box {
+	text-align: center;
+	margin-bottom: 12px;
+}
+.ambraia-redeem-icon {
+	display: inline-flex;
+	padding: 12px;
+	border-radius: 12px;
+	background: var(--ob-blue-bg);
+	color: var(--ob-blue);
+	margin-bottom: 6px;
+}
+.ambraia-redeem-icon svg {
+	width: 24px;
+	height: 24px;
+}
+
+/* ---------- Mobile Responsiveness (Desktop & iOS/Android parity) */
+.is-mobile .ambraia-protection-grid {
+	grid-template-columns: 1fr;
+}
+.is-mobile .ambraia-protection-card,
+.is-mobile .ambraia-pair-copy,
+.is-mobile .ambraia-setup button {
+	min-height: 44px;
+}
+.is-mobile .ambraia-pair-link-box {
+	flex-direction: column;
+	align-items: stretch;
+}
+.is-mobile .ambraia-pair-url {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+@media (max-width: 680px) {
+	.ambraia-protection-grid {
+		grid-template-columns: 1fr;
+	}
+	.ambraia-protection-card,
+	.ambraia-pair-copy,
+	.ambraia-setup button {
+		min-height: 44px;
+	}
+	.ambraia-pair-link-box {
+		flex-direction: column;
+		align-items: stretch;
+	}
+	.ambraia-pair-url {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+}
+
+/* ---------- Inline encryption panel, background progress, and folder/note pickers */
+.ambraia-inline-encrypt {
+	margin: 4px 0 10px;
+	padding: 12px 14px;
+	border-radius: 10px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+}
+.ambraia-inline-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 10px;
+	flex-wrap: wrap;
+}
+.ambraia-target-progress {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 6px 0 8px;
+	padding: 8px 12px;
+	border-radius: 8px;
+	background: var(--ob-blue-bg);
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+}
+.ambraia-target-progress-icon {
+	display: inline-flex;
+	color: var(--ob-blue);
+	flex: none;
+}
+.ambraia-picker-modal .modal-content {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.ambraia-picker-current {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+.ambraia-picker-crumbs {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+}
+.ambraia-picker-crumb {
+	padding: 3px 8px;
+	border-radius: 6px;
+	font-size: var(--font-ui-small);
+	background: var(--background-secondary);
+}
+.ambraia-picker-crumb.is-current {
+	font-weight: 600;
+	color: var(--interactive-accent);
+}
+.ambraia-picker-sep {
+	color: var(--text-faint);
+}
+.ambraia-picker-list {
+	max-height: 280px;
+	overflow-y: auto;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 10px;
+	padding: 6px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.ambraia-picker-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 4px 6px;
+	border-radius: 8px;
+}
+.ambraia-picker-row:hover,
+.ambraia-picker-row.is-active {
+	background: var(--background-modifier-hover);
+}
+.ambraia-picker-nav {
+	flex: 1 1 auto;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	justify-content: flex-start;
+	text-align: left;
+	background: transparent !important;
+	box-shadow: none !important;
+	padding: 4px 6px;
+	min-width: 0;
+}
+.ambraia-picker-icon {
+	display: inline-flex;
+	color: var(--text-muted);
+	flex: none;
+}
+.ambraia-picker-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.ambraia-picker-create {
+	display: flex;
+	gap: 8px;
+	align-items: center;
+}
+.ambraia-picker-input {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.ambraia-picker-empty,
+.ambraia-picker-status {
+	padding: 18px 12px;
+	text-align: center;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+.ambraia-note-picker-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+.ambraia-note-picker-count {
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+	font-weight: 500;
+}
+.ambraia-note-picker-bulk {
+	display: flex;
+	gap: 6px;
+}
+.ambraia-note-picker-folder,
+.ambraia-note-picker-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 5px 8px;
+	border-radius: 7px;
+	cursor: pointer;
+	font-size: var(--font-ui-small);
+}
+.ambraia-note-picker-folder {
+	font-weight: 600;
+	margin-top: 4px;
+}
+.ambraia-note-picker-row.is-nested {
+	padding-left: 24px;
+}
+.ambraia-note-picker-folder:hover,
+.ambraia-note-picker-row:hover {
+	background: var(--background-modifier-hover);
+}
+.ambraia-note-picker-path,
+.ambraia-note-picker-folder-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.is-mobile .ambraia-picker-select,
+.is-mobile .ambraia-picker-nav,
+.is-mobile .ambraia-inline-actions button,
+.is-mobile .ambraia-note-picker-row,
+.is-mobile .ambraia-note-picker-folder {
+	min-height: 44px;
+}
+
+/* ---------- Notification positions: Desktop bottom-right, Mobile top-left */
+body:not(.is-mobile) .notice-container {
+	top: auto !important;
+	bottom: 28px !important;
+	right: 20px !important;
+	left: auto !important;
+	display: flex;
+	flex-direction: column-reverse;
+	align-items: flex-end;
+}
+body.is-mobile .notice-container {
+	top: calc(env(safe-area-inset-top, 0px) + 12px) !important;
+	left: calc(env(safe-area-inset-left, 0px) + 12px) !important;
+	right: auto !important;
+	bottom: auto !important;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	max-width: calc(100vw - 24px);
+}
+
+

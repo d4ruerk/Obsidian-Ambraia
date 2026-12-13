@@ -19,6 +19,8 @@ import {
 	weeklyConfig,
 } from './dates';
 import { tx } from '../i18n';
+import { CalendarItemModal } from './itemModal';
+import type { CalendarItem } from './store';
 
 export const CALENDAR_VIEW = 'ambraia-calendar';
 type Moment = import('../ui/util').Moment;
@@ -117,6 +119,10 @@ export class CalendarView extends ItemView {
 				if (today && today.dataset.date !== isoDay(new Date())) this.schedule();
 			}, 60_000),
 		);
+		if (this.plugin.calendarStore) {
+			const unsub = this.plugin.calendarStore.subscribe(() => this.schedule(10));
+			this.register(() => unsub());
+		}
 		await this.render();
 	}
 
@@ -288,19 +294,34 @@ export class CalendarView extends ItemView {
 		const num = cell.createDiv('ambraia-calv-num');
 		num.setText(d.format('D'));
 		const open = info?.tasks.filter((x) => !x.done) ?? [];
+		const calItems = this.plugin.calendarStore?.getItemsForDate(key) ?? { events: [], reminders: [] };
+		const activeReminders = calItems.reminders.filter((r) => !r.completed);
+
 		// dots (narrow) and chips (wide sidebar): CSS shows one or the other
-		// one dot per open task or dated page, up to three; more than three: three red dots
+		// one dot per open task or dated page or event, up to three; more than three: three red dots
 		const dots = cell.createDiv('ambraia-calv-dots');
-		const count = open.length + (info?.pages.length ?? 0);
+		const count = open.length + (info?.pages.length ?? 0) + calItems.events.length + activeReminders.length;
 		for (let i = 0; i < Math.min(count, 3); i++) dots.createSpan(`ambraia-calv-dot ${count > 3 ? 'is-full' : 'is-busy'}`);
 		const chips = cell.createDiv('ambraia-calv-chips');
 		const items: [string, string, () => void, Drag | null][] = [
+			...calItems.events.map((it) => [
+				'calendar',
+				it.allDay ? it.title : `${it.startTime || ''} ${it.title}`.trim(),
+				() => new CalendarItemModal(this.plugin, key, it, () => this.schedule(10)).open(),
+				null,
+			] as [string, string, () => void, Drag | null]),
+			...activeReminders.map((it) => [
+				'clock',
+				it.allDay ? it.title : `${it.startTime || ''} ${it.title}`.trim(),
+				() => new CalendarItemModal(this.plugin, key, it, () => this.schedule(10)).open(),
+				null,
+			] as [string, string, () => void, Drag | null]),
 			...(info?.pages ?? []).map((f) => [getIconFor(this.plugin, f) || 'lucide-file-text', displayName(this.plugin, f), () => void this.plugin.openFile(f), { kind: 'page', file: f, from: key }] as [string, string, () => void, Drag]),
 			...open.map((t) => ['lucide-circle', t.text || tx('(senza testo)'), () => void this.plugin.openFile(t.file, false, t.line), { kind: 'task', task: t }] as [string, string, () => void, Drag]),
 		];
 		const max = 2;
 		for (const [icon, text, go, drag] of items.slice(0, max)) {
-			const chip = chips.createDiv({ cls: 'ambraia-calv-chip', attr: { draggable: 'true', 'aria-label': text } });
+			const chip = chips.createDiv({ cls: 'ambraia-calv-chip', attr: { draggable: drag ? 'true' : 'false', 'aria-label': text } });
 			if (drag?.kind === 'task') chip.addClass('is-task');
 			renderIcon(this.app, chip.createSpan('ambraia-calv-chip-icon'), icon);
 			chip.createSpan({ cls: 'ambraia-calv-chip-text', text });
@@ -312,12 +333,14 @@ export class CalendarView extends ItemView {
 		}
 		if (items.length > max) chips.createDiv({ cls: 'ambraia-calv-more', text: tx('+{0} altri', items.length - max) });
 		const parts: string[] = [];
+		if (calItems.events.length) parts.push(tx('{0} eventi', calItems.events.length));
+		if (calItems.reminders.length) parts.push(tx('{0} promemoria', calItems.reminders.length));
 		if (info?.daily) parts.push(tx('nota del giorno'));
 		if (info?.pages.length) parts.push(tx('{0} pagine', info.pages.length));
 		if (open.length) parts.push(tx('{0} attività', open.length));
 		cell.setAttr('aria-label', d.format(tx('dddd D MMMM')) + (parts.length ? ' · ' + parts.join(', ') : ''));
 		cell.onclick = (e) => this.onDayClick(key, e);
-		cell.ondblclick = () => this.plugin.openPeriodic('day', moment(key, 'YYYY-MM-DD'), false, true);
+		cell.ondblclick = () => new CalendarItemModal(this.plugin, key, undefined, () => this.schedule(10)).open();
 		cell.oncontextmenu = (e) => this.dayMenu(key, e);
 		this.dropTarget(cell, key);
 	}
@@ -415,9 +438,7 @@ export class CalendarView extends ItemView {
 		const info = this.days.get(key);
 		this.select(key);
 		const mod = Keymap.isModEvent(e);
-		const m = moment(key, 'YYYY-MM-DD');
 		if (info?.daily) void this.plugin.openFile(info.daily, mod ? 'tab' : false);
-		else if (mod || this.plugin.settings.calendarClickCreates) void this.plugin.openPeriodic('day', m, mod ? 'tab' : false, true);
 	}
 
 	private dayMenu(key: string, e: MouseEvent) {
@@ -426,8 +447,14 @@ export class CalendarView extends ItemView {
 		const menu = new Menu();
 		menu.addItem((i) =>
 			i
-				.setTitle(info?.daily ? tx('Apri la nota del giorno') : tx('Crea la nota del giorno'))
+				.setTitle(tx('Nuovo impegno / promemoria'))
 				.setIcon('calendar-plus')
+				.onClick(() => new CalendarItemModal(this.plugin, key, undefined, () => this.schedule(10)).open()),
+		);
+		menu.addItem((i) =>
+			i
+				.setTitle(info?.daily ? tx('Apri la nota del giorno') : tx('Crea la nota del giorno'))
+				.setIcon('calendar')
 				.onClick(() => this.plugin.openPeriodic('day', m, false, true)),
 		);
 		if (info?.daily) menu.addItem((i) => i.setTitle(tx('Apri in una nuova scheda')).setIcon('file-plus-2').onClick(() => this.plugin.openFile(info.daily!, 'tab')));
@@ -457,9 +484,10 @@ export class CalendarView extends ItemView {
 		const close = () => {
 			pop.remove();
 			activeDocument.removeEventListener('mousedown', outside, true);
+			activeDocument.removeEventListener('pointerdown', outside, true);
 			activeDocument.removeEventListener('keydown', esc, true);
 		};
-		const outside = (e: MouseEvent) => {
+		const outside = (e: MouseEvent | PointerEvent) => {
 			if (!pop.contains(e.target as Node) && !anchor.contains(e.target as Node)) close();
 		};
 		const esc = (e: KeyboardEvent) => {
@@ -497,6 +525,7 @@ export class CalendarView extends ItemView {
 			const grid = pop.createDiv('ambraia-calv-pop-grid');
 			// compact footer: back to today, and the short guide
 			const foot = pop.createDiv('ambraia-calv-pop-foot');
+			foot.createDiv({ cls: 'ambraia-calv-pop-foot-spacer', attr: { 'aria-hidden': 'true' } });
 			const today = foot.createEl('button', { cls: 'ambraia-calv-pop-today', text: tx('Oggi'), attr: { 'aria-label': tx('Vai a oggi (T)') } });
 			today.onclick = () => {
 				close();
@@ -535,6 +564,7 @@ export class CalendarView extends ItemView {
 		};
 		draw();
 		activeDocument.addEventListener('mousedown', outside, true);
+		activeDocument.addEventListener('pointerdown', outside, true);
 		activeDocument.addEventListener('keydown', esc, true);
 	}
 
@@ -556,18 +586,25 @@ export class CalendarView extends ItemView {
 	}
 
 	/**
-	 * Adds a task due on the day. It goes to the day's note inside the "Calendar" folder (name in the
-	 * language of Obsidian), created together with the folder when missing.
+	 * Adds a commitment/reminder due on the day. Saved directly into calendar.json (hidden and synced),
+	 * without creating a .md file.
 	 */
 	async addTask(key: string, text: string) {
 		if (!text.trim()) return;
-		const f = await this.taskNote(key);
-		await this.app.vault.process(f, (c) => appendLine(c, newTaskLine(text, key)));
-		this.index.invalidate(f.path);
+		await this.plugin.calendarStore.addItem({
+			title: text.trim(),
+			kind: 'reminder',
+			date: key,
+			endDate: key,
+			allDay: true,
+			recurrence: 'none',
+			completed: false,
+			notes: [],
+		});
 		this.schedule(30);
 	}
 
-	/** "Calendar/2026-11-05.md": the note that collects the tasks added from the calendar on that day. */
+	/** "Calendar/2026-11-05.md": legacy helper retained for backward compatibility. */
 	private async taskNote(key: string): Promise<TFile> {
 		const folder = calendarFolder();
 		const path = normalizePath(`${folder}/${key}.md`);
@@ -608,24 +645,37 @@ export class CalendarView extends ItemView {
 		const info = this.days.get(key) ?? { daily: null, pages: [], tasks: [] };
 		const today = isoDay(new Date());
 		const s = this.plugin.settings;
+		const calData = this.plugin.calendarStore?.getItemsForDate(key) ?? { events: [], reminders: [] };
 
 		const head = a.createDiv('ambraia-calv-agenda-head');
 		head.createDiv({ cls: 'ambraia-calv-agenda-title', text: m.format(tx('dddd D MMMM')) });
 		const rel = m.clone().startOf('day').diff(moment().startOf('day'), 'days');
 		const relText = rel === 0 ? tx('Oggi') : rel === 1 ? tx('Domani') : rel === -1 ? tx('Ieri') : m.fromNow();
-		head.createDiv({ cls: `ambraia-calv-agenda-rel${rel === 0 ? ' is-today' : ''}`, text: relText });
+		const headRight = head.createDiv('ambraia-calv-agenda-head-right');
+		if (relText) headRight.createDiv({ cls: `ambraia-calv-agenda-rel${rel === 0 ? ' is-today' : ''}`, text: relText });
+		const addBtn = headRight.createEl('button', {
+			cls: 'clickable-icon ambraia-calv-add-btn',
+			attr: { 'aria-label': tx('Nuovo impegno') },
+		});
+		setIcon(addBtn, 'plus');
+		addBtn.onclick = () => new CalendarItemModal(this.plugin, key, undefined, () => this.schedule(10)).open();
 
-		// main actions of the day, always in the same place
-		const actions = a.createDiv('ambraia-calv-actions');
-		const action = (icon: string, text: string, fn: (e: MouseEvent) => void, cls = '') => {
-			const b = actions.createEl('button', { cls: `ambraia-calv-action ${cls}`.trim(), attr: { 'aria-label': text } });
-			setIcon(b.createSpan('ambraia-calv-action-icon'), icon);
-			b.createSpan({ cls: 'ambraia-calv-action-text', text });
-			b.onclick = fn;
-			return b;
-		};
-		if (info.daily) action('calendar-check', tx('Apri la nota del giorno'), (e) => void this.plugin.openPeriodic('day', m, Keymap.isModEvent(e) ? 'tab' : false, true), 'ambraia-calv-daily');
-		if (s.aiEnabled && this.plugin.ai.ready) action('sparkles', tx('Chiedi all’AI'), () => void this.plugin.askAiAboutDay(key));
+		// secondary actions of the day
+		if (info.daily || (s.aiEnabled && this.plugin.ai.ready)) {
+			const actions = a.createDiv('ambraia-calv-actions');
+			if (info.daily) {
+				const b = actions.createEl('button', { cls: 'ambraia-calv-action ambraia-calv-daily', attr: { 'aria-label': tx('Apri la nota del giorno') } });
+				setIcon(b.createSpan('ambraia-calv-action-icon'), 'calendar-check');
+				b.createSpan({ cls: 'ambraia-calv-action-text', text: tx('Apri la nota del giorno') });
+				b.onclick = (e) => void this.plugin.openPeriodic('day', m, Keymap.isModEvent(e) ? 'tab' : false, true);
+			}
+			if (s.aiEnabled && this.plugin.ai.ready) {
+				const b = actions.createEl('button', { cls: 'ambraia-calv-action', attr: { 'aria-label': tx('Chiedi all’AI') } });
+				setIcon(b.createSpan('ambraia-calv-action-icon'), 'sparkles');
+				b.createSpan({ cls: 'ambraia-calv-action-text', text: tx('Chiedi all’AI') });
+				b.onclick = () => void this.plugin.askAiAboutDay(key);
+			}
+		}
 
 		const section = (icon: string, title: string, count: number) => {
 			const sec = a.createDiv('ambraia-calv-section');
@@ -641,35 +691,103 @@ export class CalendarView extends ItemView {
 			det.createEl('summary', { text: tx('In ritardo ({0})', this.overdue.length) });
 			for (const t of this.overdue.slice(0, 30)) this.taskRow(det, t, true);
 		}
-		// an empty day shows one quiet line and the quick-add field, not empty sections
-		const empty = !info.tasks.length && !info.pages.length;
-		if (empty) a.createDiv({ cls: 'ambraia-calv-empty', text: info.daily ? tx('Nient’altro in programma.') : tx('Niente in programma.') });
-		if (info.tasks.length || s.calendarShowTasks) {
-			const open = info.tasks.filter((t) => !t.done).length;
-			const sec = info.tasks.length ? section('check-square', tx('Attività'), open) : a.createDiv('ambraia-calv-section');
-			for (const t of info.tasks.sort((x, y) => Number(x.done) - Number(y.done))) this.taskRow(sec, t);
-			if (s.calendarShowTasks) {
-				const add = sec.createDiv('ambraia-calv-row ambraia-calv-quick');
-				const plus = add.createEl('button', { cls: 'clickable-icon ambraia-calv-row-icon ambraia-calv-quick-add', attr: { 'aria-label': tx('Aggiungi un’attività') } });
-				setIcon(plus, 'plus');
-				const input = add.createEl('input', { type: 'text', attr: { placeholder: tx('Aggiungi un’attività…'), 'aria-label': tx('Aggiungi un’attività') } });
-				const submit = () => {
-					const v = input.value;
-					if (!v.trim()) return void input.focus();
-					input.value = '';
-					void this.addTask(key, v);
-				};
-				plus.onclick = (e) => {
-					e.stopPropagation();
-					submit();
-				};
-				input.addEventListener('keydown', (e) => {
-					if (e.key === 'Enter') {
-						e.preventDefault();
-						submit();
+
+		// 1. Calendar Events (Eventi da calendario)
+		if (calData.events.length) {
+			const evSec = section('calendar', tx('Eventi'), calData.events.length);
+			for (const ev of calData.events) {
+				const row = evSec.createDiv({ cls: 'ambraia-calv-row ambraia-calv-event' });
+				const ic = row.createDiv('ambraia-calv-row-icon');
+				setIcon(ic, 'calendar');
+				row.createDiv({ cls: 'ambraia-calv-row-label', text: ev.title });
+				const timeText = ev.allDay ? tx('Tutto il giorno') : `${ev.startTime || ''}${ev.endTime ? ' - ' + ev.endTime : ''}`.trim();
+				if (timeText) row.createDiv({ cls: 'ambraia-calv-row-src ambraia-calv-time', text: timeText });
+				if (ev.recurrence && ev.recurrence !== 'none') {
+					const rep = row.createDiv({ cls: 'ambraia-calv-repeat', attr: { 'aria-label': tx('Ripetizione') } });
+					setIcon(rep, 'repeat');
+				}
+				if (ev.notes?.length) {
+					const notesWrap = row.createDiv('ambraia-calv-row-notes');
+					for (const p of ev.notes) {
+						const f = this.app.vault.getAbstractFileByPath(p);
+						const pill = notesWrap.createSpan({ cls: 'ambraia-calv-note-pill', attr: { 'aria-label': p } });
+						const pIc = pill.createSpan('ambraia-calv-note-pill-icon');
+						if (f instanceof TFile) {
+							const icon = getIconFor(this.plugin, f);
+							if (icon) renderIcon(this.app, pIc, icon, f.path);
+							else setIcon(pIc, 'file-text');
+							pill.createSpan({ text: f.basename });
+							pill.onclick = (e) => {
+								e.stopPropagation();
+								void this.plugin.openFile(f, Keymap.isModEvent(e) ? 'tab' : false);
+							};
+						} else {
+							setIcon(pIc, 'file-text');
+							pill.createSpan({ text: p.split('/').pop()?.replace(/\.md$/, '') || p });
+						}
 					}
-				});
+				}
+				row.onclick = () => new CalendarItemModal(this.plugin, key, ev, () => this.schedule(10)).open();
 			}
+		}
+
+		// 2. Reminders & Tasks (Promemoria e attività con scadenza)
+		const totalReminders = calData.reminders.length + info.tasks.length;
+		const openReminders = calData.reminders.filter((r) => !r.completed).length + info.tasks.filter((t) => !t.done).length;
+		const empty = !calData.events.length && !totalReminders && !info.pages.length;
+		if (empty) {
+			const emptyBox = a.createDiv({ cls: 'ambraia-calv-empty-card' });
+			const emptyIcon = emptyBox.createDiv('ambraia-calv-empty-icon');
+			setIcon(emptyIcon, 'calendar-days');
+			emptyBox.createDiv({ cls: 'ambraia-calv-empty-text', text: tx('Nessun impegno in programma') });
+			const emptyBtn = emptyBox.createEl('button', { cls: 'ambraia-calv-empty-btn', text: tx('+ Nuovo impegno') });
+			emptyBtn.onclick = () => new CalendarItemModal(this.plugin, key, undefined, () => this.schedule(10)).open();
+		}
+
+		if (totalReminders) {
+			const sec = section('check-square', tx('Promemoria e attività'), openReminders);
+			for (const r of calData.reminders) {
+				const row = sec.createDiv({ cls: 'ambraia-calv-row ambraia-calv-task' });
+				row.toggleClass('is-done', !!r.completed);
+				const cb = row.createEl('input', { type: 'checkbox', cls: 'task-list-item-checkbox' });
+				cb.checked = !!r.completed;
+				cb.onclick = async (e) => {
+					e.stopPropagation();
+					await this.plugin.calendarStore.toggleCompleted(r.id, key);
+					this.schedule(10);
+				};
+				row.createDiv({ cls: 'ambraia-calv-row-label', text: r.title || tx('(senza testo)') });
+				if (!r.allDay && r.startTime) {
+					row.createDiv({ cls: 'ambraia-calv-row-src ambraia-calv-time', text: r.startTime });
+				}
+				if (r.recurrence && r.recurrence !== 'none') {
+					const rep = row.createDiv({ cls: 'ambraia-calv-repeat', attr: { 'aria-label': tx('Ripetizione') } });
+					setIcon(rep, 'repeat');
+				}
+				if (r.notes?.length) {
+					const notesWrap = row.createDiv('ambraia-calv-row-notes');
+					for (const p of r.notes) {
+						const f = this.app.vault.getAbstractFileByPath(p);
+						const pill = notesWrap.createSpan({ cls: 'ambraia-calv-note-pill', attr: { 'aria-label': p } });
+						const pIc = pill.createSpan('ambraia-calv-note-pill-icon');
+						if (f instanceof TFile) {
+							const icon = getIconFor(this.plugin, f);
+							if (icon) renderIcon(this.app, pIc, icon, f.path);
+							else setIcon(pIc, 'file-text');
+							pill.createSpan({ text: f.basename });
+							pill.onclick = (e) => {
+								e.stopPropagation();
+								void this.plugin.openFile(f, Keymap.isModEvent(e) ? 'tab' : false);
+							};
+						} else {
+							setIcon(pIc, 'file-text');
+							pill.createSpan({ text: p.split('/').pop()?.replace(/\.md$/, '') || p });
+						}
+					}
+				}
+				row.onclick = () => new CalendarItemModal(this.plugin, key, r, () => this.schedule(10)).open();
+			}
+			for (const t of info.tasks.sort((x, y) => Number(x.done) - Number(y.done))) this.taskRow(sec, t);
 		}
 		const pages = info.pages.length ? section('file-text', tx('Pagine'), info.pages.length) : null;
 		for (const f of info.pages) {
