@@ -18,12 +18,12 @@ const MIT = `Permission is hereby granted, free of charge, to any person obtaini
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.`;
 const banner = `/*! ${manifest.name} ${manifest.version} — https://github.com/d4ruerk1/Obsidian-Ambraia
-Copyright (c) 2026 d4ruerk1 — MIT License (see below).
+Copyright (c) 2026 d4ruerk1 — Apache License 2.0 (see below).
 
 Includes code from @noble/ciphers and @noble/hashes — Copyright (c) 2022 Paul Miller (https://paulmillr.com) — MIT License.
 Cover previews: photos from Unsplash (Unsplash License). Service marks: Simple Icons (CC0 1.0); trademarks belong to their owners.\nSee THIRD_PARTY_NOTICES.md in the repository.
 
-The MIT License applies to Ambraia and to @noble/ciphers and @noble/hashes:
+The Apache License 2.0 applies to Ambraia and to @noble/ciphers and @noble/hashes:
 ${MIT}
 */`;
 const ctx = await esbuild.context({
@@ -48,7 +48,7 @@ const ctx = await esbuild.context({
 const css = await esbuild.context({ entryPoints: ['src/styles.css'], bundle: true, minify: prod, outfile: 'styles.css', logLevel: 'info' });
 // static page that opens shared links (docs/share, published with GitHub Pages): no Obsidian, no i18n
 const viewerBanner = `/*! ${manifest.name} share viewer ${manifest.version} — https://github.com/d4ruerk1/Obsidian-Ambraia
-Copyright (c) 2026 d4ruerk1 — MIT License.
+Copyright (c) 2026 d4ruerk1 — Apache License 2.0.
 Includes code from @noble/ciphers and @noble/hashes — Copyright (c) 2022 Paul Miller (https://paulmillr.com) — MIT License.
 ${MIT}
 */`;

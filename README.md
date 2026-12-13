@@ -1,6 +1,6 @@
 # Ambraia
 
-*English · [Italiano](README.it.md)* — by [d4ruerk1](https://github.com/d4ruerk1) · MIT licence · [Legal notes](LEGAL.md) · [Privacy](PRIVACY.md) · [Donate](https://ko-fi.com/d4ruerk1) (optional)
+*English · [Italiano](README.it.md)* — by [d4ruerk1](https://github.com/d4ruerk1) · Apache-2.0 licence · [Legal notes](LEGAL.md) · [Privacy](PRIVACY.md) · [Donate](https://ko-fi.com/d4ruerk1) (optional)
 
 **A Notion-like workspace for Obsidian**: page icons and covers, databases, calendar, a template gallery, `/` and `@` menus, a clean formatting toolbar, a refreshed interface, optional end-to-end encrypted sync with one or more clouds, shareable links and an optional AI assistant (off by default) that also works with local models. Your notes stay plain Markdown files.
 
@@ -102,4 +102,4 @@ As required by the [Obsidian developer policies](https://docs.obsidian.md/Develo
 - Translations other than Italian are machine-generated and only partly reviewed.
 
 ## Licence
-MIT — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Ambraia is an independent project, not affiliated with or endorsed by Obsidian or any service mentioned; names and trademarks belong to their owners ([LEGAL.md](LEGAL.md#trademarks)).
+Apache 2.0 — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Ambraia is an independent project, not affiliated with or endorsed by Obsidian or any service mentioned; names and trademarks belong to their owners ([LEGAL.md](LEGAL.md#trademarks)).

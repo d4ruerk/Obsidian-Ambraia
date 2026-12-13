@@ -6,7 +6,7 @@
 Ambraia is free and open-source software by **d4ruerk1**, published on GitHub at [github.com/d4ruerk1/Obsidian-Ambraia](https://github.com/d4ruerk1/Obsidian-Ambraia). It is developed and distributed without any commercial activity: no paid features, no sales, no data monetisation. Donations (Ko-fi) are voluntary gifts, unlock nothing and are not a purchase of goods or services (EU Cyber Resilience Act, Regulation (EU) 2024/2847, recitals 15–19).
 
 ## Licence and warranty
-- Licence: **MIT** ([LICENSE](LICENSE)). Third-party components and their licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); licence notices are also kept at the top of the released `main.js`.
+- Licence: **Apache 2.0** ([LICENSE](LICENSE)). Third-party components and their licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); licence notices are also kept at the top of the released `main.js`.
 - The software is provided **"as is"**, without warranty of any kind, to the extent permitted by applicable law. Nothing here limits liability that cannot be excluded by law (e.g. for wilful misconduct or gross negligence, art. 1229 of the Italian Civil Code) or the mandatory rights of consumers (e.g. Italian Consumer Code, D.Lgs. 206/2005).
 - **Keep your own backups.** Sync is not a backup. The encryption master key cannot be recovered by anyone: if you lose it, encrypted cloud copies stay unreadable.
 
@@ -49,7 +49,7 @@ Vedi anche [PRIVACY.md](PRIVACY.md#italiano), [LICENSE](LICENSE) e [THIRD_PARTY_
 Ambraia è software libero e open source di **d4ruerk1**, pubblicato su [GitHub](https://github.com/d4ruerk1/Obsidian-Ambraia), sviluppato e distribuito senza attività commerciale: nessuna funzione a pagamento, vendita o monetizzazione dei dati. Le donazioni (Ko-fi) sono liberalità volontarie, non sbloccano nulla e non sono acquisti di beni o servizi (Cyber Resilience Act, Reg. UE 2024/2847, considerando 15–19).
 
 ## Licenza e garanzia
-- Licenza **MIT** ([LICENSE](LICENSE)); componenti di terze parti in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Licenza **Apache 2.0** ([LICENSE](LICENSE)); componenti di terze parti in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Il software è fornito **«così com'è»**, senza garanzie, nei limiti consentiti dalla legge: restano salve le responsabilità non escludibili (dolo o colpa grave, art. 1229 c.c.) e i diritti inderogabili dei consumatori (Codice del consumo, D.Lgs. 206/2005).
 - **Tieni sempre un backup**: la sincronizzazione non è un backup. La chiave principale della cifratura non è recuperabile da nessuno.
 
