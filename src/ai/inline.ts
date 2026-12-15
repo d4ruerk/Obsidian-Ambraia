@@ -89,7 +89,7 @@ export async function allActions(plugin: AmbraiaPlugin): Promise<AiAction[]> {
 	return [...BUILTIN_ACTIONS, ...LANGUAGES.map(translateAction), ...custom];
 }
 
-export const FREE_ACTION: AiAction = { id: 'free', title: tx('Chiedi all’AI…'), icon: 'message-square', group: 'genera', replace: true, prompt: '' };
+export const FREE_ACTION: AiAction = { id: 'free', get title() { return tx('Chiedi all’AI…'); }, icon: 'message-square', group: 'genera', replace: true, prompt: '' };
 
 class ActionPicker extends FuzzySuggestModal<AiAction> {
 	constructor(

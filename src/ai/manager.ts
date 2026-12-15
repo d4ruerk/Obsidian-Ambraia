@@ -14,9 +14,15 @@ import { tx } from '../i18n';
 export type ChatMode = 'chat' | 'vault' | 'agent';
 
 export const MODE_LABELS: Record<ChatMode, string> = {
-	chat: tx('Chat'),
-	vault: tx('Domande sul vault'),
-	agent: tx('Agente'),
+	get chat() {
+		return tx('Chat');
+	},
+	get vault() {
+		return tx('Domande sul vault');
+	},
+	get agent() {
+		return tx('Agente');
+	},
 };
 
 export interface RunEvents {
@@ -148,6 +154,7 @@ export class AiManager {
 	private tools: Tool[] | null = null;
 	private semanticWarned = false;
 	private embedTimer: number | null = null;
+	private memKeys = new Map<string, string>();
 
 	constructor(public plugin: AmbraiaPlugin) {
 		this.index = new VaultIndex(plugin.app, () => ({ exclude: this.excludedFolders() }));
@@ -194,16 +201,23 @@ export class AiManager {
 
 	getKey(provider: string): string {
 		try {
-			const ss = this.plugin.app.secretStorage;
-			return ss.getSecret(SECRET_PREFIX + provider) || '';
+			const s = this.plugin.app.secretStorage?.getSecret?.(SECRET_PREFIX + provider);
+			if (s) return s;
 		} catch {
-			return '';
+			/* ignore */
 		}
+		return this.memKeys.get(provider) ?? '';
 	}
 
 	/** API keys live only in the OS secret storage, never in data.json. */
 	async setKey(provider: string, key: string) {
-		this.plugin.app.secretStorage.setSecret(SECRET_PREFIX + provider, key);
+		if (key) this.memKeys.set(provider, key);
+		else this.memKeys.delete(provider);
+		try {
+			this.plugin.app.secretStorage?.setSecret?.(SECRET_PREFIX + provider, key);
+		} catch {
+			/* keychain unavailable: key remains in RAM for this session */
+		}
 	}
 
 	/** Keys for the web tools: the Gemini key (also used by the Gemini provider) and an optional YouTube Data API key. */

@@ -103,12 +103,13 @@ async function defaultRelayHttp(url: string, method: string, body?: string): Pro
 		const r = await requestUrl({
 			url,
 			method,
-			body: body ?? '',
+			...(body !== undefined ? { body } : {}),
 			headers: {
-				'User-Agent': 'Ambraia/1.1.2 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
+				'User-Agent': 'Ambraia/1.1.3 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
 				'X-Firebase': 'no',
 				'X-UnifiedPush': '0',
 			},
+			throw: false,
 		});
 		return r.status >= 200 && r.status < 300 ? r.text : null;
 	} catch {

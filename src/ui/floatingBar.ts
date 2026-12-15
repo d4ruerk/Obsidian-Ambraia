@@ -144,15 +144,15 @@ export class FloatingBar {
 }
 
 export const COLORS: { id: string; label: string }[] = [
-	{ id: 'gray', label: tx('Grigio') },
-	{ id: 'brown', label: tx('Marrone') },
-	{ id: 'orange', label: tx('Arancione') },
-	{ id: 'yellow', label: tx('Giallo') },
-	{ id: 'green', label: tx('Verde') },
-	{ id: 'blue', label: tx('Blu') },
-	{ id: 'purple', label: tx('Viola') },
-	{ id: 'pink', label: tx('Rosa') },
-	{ id: 'red', label: tx('Rosso') },
+	{ id: 'gray', get label() { return tx('Grigio'); } },
+	{ id: 'brown', get label() { return tx('Marrone'); } },
+	{ id: 'orange', get label() { return tx('Arancione'); } },
+	{ id: 'yellow', get label() { return tx('Giallo'); } },
+	{ id: 'green', get label() { return tx('Verde'); } },
+	{ id: 'blue', get label() { return tx('Blu'); } },
+	{ id: 'purple', get label() { return tx('Viola'); } },
+	{ id: 'pink', get label() { return tx('Rosa'); } },
+	{ id: 'red', get label() { return tx('Rosso'); } },
 ];
 
 /** Colour palette: text colours + backgrounds. */

@@ -1,5 +1,4 @@
 import { App, Menu, Notice, PluginSettingTab, setIcon, Setting } from 'obsidian';
-import type { SettingDefinitionItem } from 'obsidian';
 import { formatBytes } from './sync/health';
 import type AmbraiaPlugin from './main';
 import { LogModal, SyncManager } from './sync/manager';
@@ -111,22 +110,8 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 			);
 	}
 
-	/**
-	 * Renders Ambraia's tabbed settings via Obsidian 1.13+ declarative API instead of deprecated display().
-	 */
-	getSettingDefinitions(): SettingDefinitionItem[] {
-		return [
-			{
-				name: '',
-				render: (setting) => {
-					setting.settingEl.remove();
-					this.render();
-					return () => {
-						document.body.removeClass('ambraia-settings-hover');
-					};
-				},
-			},
-		];
+	display(): void {
+		this.render();
 	}
 
 	private sections(): { id: SectionId; icon: string; name: string; desc: string; draw: (el: HTMLElement) => void }[] {

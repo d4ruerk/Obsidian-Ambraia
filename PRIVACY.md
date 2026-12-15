@@ -1,6 +1,6 @@
 # Privacy — Ambraia
 
-*English · [Italiano](#italiano)* — last updated: version 1.1.2
+*English · [Italiano](#italiano)* — last updated: version 1.1.3
 
 This notice explains which data Ambraia handles and where it goes. It is written with the GDPR (Regulation (EU) 2016/679), the Italian Privacy Code (D.Lgs. 196/2003 as amended by D.Lgs. 101/2018) and the [Obsidian developer policies](https://docs.obsidian.md/Developer+policies) in mind.
 

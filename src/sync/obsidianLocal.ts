@@ -174,7 +174,10 @@ export class ObsidianLocal implements LocalFS {
 	private async ensureFolder(p: string) {
 		if (!p || p === '/') return;
 		if (this.isConfigPath(p)) {
-			if (!(await this.app.vault.adapter.exists(p))) await this.app.vault.adapter.mkdir(p);
+			if (await this.app.vault.adapter.exists(p)) return;
+			const parent = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
+			if (parent && parent !== this.configDir) await this.ensureFolder(parent);
+			await this.app.vault.adapter.mkdir(p);
 			return;
 		}
 		const existing = this.app.vault.getAbstractFileByPath(p);

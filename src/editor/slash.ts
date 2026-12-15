@@ -7,7 +7,7 @@ import { editorTarget, FREE_ACTION, pickAction, runAiAction } from '../ai/inline
 import { BUILTIN_ACTIONS } from '../ai/prompts';
 import { dailyConfig } from '../calendar/dates';
 import { moment as m } from '../ui/util';
-import { tx } from '../i18n';
+import { currentLanguage, tx } from '../i18n';
 
 interface SlashItem {
 	id: string;
@@ -59,12 +59,20 @@ export function inCode(editor: Editor, line: number, ch: number): boolean {
 }
 
 export class SlashSuggest extends EditorSuggest<SlashItem> {
-	private items: SlashItem[];
+	private items: SlashItem[] = [];
+	private itemsLang = '';
 
 	constructor(private plugin: AmbraiaPlugin) {
 		super(plugin.app);
-		this.items = this.buildItems();
 		this.limit = 60;
+		this.refreshLocale();
+	}
+
+	private refreshLocale() {
+		const lang = currentLanguage();
+		if (this.itemsLang === lang && this.items.length) return;
+		this.itemsLang = lang;
+		this.items = this.buildItems();
 		this.setInstructions([
 			{ command: '↑↓', purpose: 'scegli' },
 			{ command: '↵', purpose: 'inserisci' },
@@ -86,6 +94,7 @@ export class SlashSuggest extends EditorSuggest<SlashItem> {
 	}
 
 	getSuggestions(ctx: EditorSuggestContext): SlashItem[] {
+		this.refreshLocale();
 		const q = normalize(ctx.query.trim());
 		const list = this.plugin.settings.aiEnabled ? this.items : this.items.filter((i) => i.group !== 'AI');
 		if (!q) return list;

@@ -25,8 +25,8 @@ import { tx } from '../i18n';
 
 const uiState = new Map<string, { search: string; month: number; year: number }>();
 
-const MONTHS = [tx('Gennaio'), tx('Febbraio'), tx('Marzo'), tx('Aprile'), tx('Maggio'), tx('Giugno'), tx('Luglio'), tx('Agosto'), tx('Settembre'), tx('Ottobre'), tx('Novembre'), tx('Dicembre')];
-const DAYS = [tx('Lun'), tx('Mar'), tx('Mer'), tx('Gio'), tx('Ven'), tx('Sab'), tx('Dom')];
+const months = () => [tx('Gennaio'), tx('Febbraio'), tx('Marzo'), tx('Aprile'), tx('Maggio'), tx('Giugno'), tx('Luglio'), tx('Agosto'), tx('Settembre'), tx('Ottobre'), tx('Novembre'), tx('Dicembre')];
+const days = () => [tx('Lun'), tx('Mar'), tx('Mer'), tx('Gio'), tx('Ven'), tx('Sab'), tx('Dom')];
 const DND = 'application/x-ambraia-row';
 
 function pad(n: number) {
@@ -665,7 +665,7 @@ export class DbRenderer {
 			case 'date': {
 				const s = toStr(v);
 				const d = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
-				el.setText(d ? `${Number(d[3])} ${MONTHS[Number(d[2]) - 1]?.slice(0, 3).toLowerCase()} ${d[1]}${s.length > 10 ? s.slice(10).replace('T', ' ').slice(0, 6) : ''}` : s);
+				el.setText(d ? `${Number(d[3])} ${months()[Number(d[2]) - 1]?.slice(0, 3).toLowerCase()} ${d[1]}${s.length > 10 ? s.slice(10).replace('T', ' ').slice(0, 6) : ''}` : s);
 				return;
 			}
 			case 'number':
@@ -1010,7 +1010,7 @@ export class DbRenderer {
 		const head = this.bodyEl.createDiv('ambraia-cal-head');
 		const prev = head.createDiv({ cls: 'ambraia-db-btn', attr: { 'aria-label': tx('Mese precedente') } });
 		setIcon(prev, 'chevron-left');
-		head.createDiv({ cls: 'ambraia-cal-title', text: `${MONTHS[st.month]} ${st.year}` });
+		head.createDiv({ cls: 'ambraia-cal-title', text: `${months()[st.month]} ${st.year}` });
 		const next = head.createDiv({ cls: 'ambraia-db-btn', attr: { 'aria-label': tx('Mese successivo') } });
 		setIcon(next, 'chevron-right');
 		const today = head.createEl('button', { text: tx('Oggi') });
@@ -1043,7 +1043,7 @@ export class DbRenderer {
 			byDay.get(m[1])!.push(r);
 		}
 		const grid = this.bodyEl.createDiv('ambraia-cal-grid');
-		for (const d of DAYS) grid.createDiv({ cls: 'ambraia-cal-dow', text: d });
+		for (const d of days()) grid.createDiv({ cls: 'ambraia-cal-dow', text: d });
 		const first = new Date(st.year, st.month, 1);
 		const offset = (first.getDay() + 6) % 7; // Monday first
 		const start = new Date(st.year, st.month, 1 - offset);

@@ -39,6 +39,7 @@ export class CalendarStore {
 	private listeners: Set<() => void> = new Set();
 	private loaded = false;
 	private saving = false;
+	private dirty = false;
 
 	constructor(
 		private app: App,
@@ -68,15 +69,19 @@ export class CalendarStore {
 	}
 
 	async save(): Promise<void> {
+		this.dirty = true;
 		if (this.saving) return;
 		this.saving = true;
 		try {
-			const path = await this.getFilePath();
-			const data: CalendarStoreData = {
-				version: 1,
-				items: this.items,
-			};
-			await this.app.vault.adapter.write(path, JSON.stringify(data, null, 2));
+			while (this.dirty) {
+				this.dirty = false;
+				const path = await this.getFilePath();
+				const data: CalendarStoreData = {
+					version: 1,
+					items: this.items,
+				};
+				await this.app.vault.adapter.write(path, JSON.stringify(data, null, 2));
+			}
 		} catch (e) {
 			console.error('Failed to save calendar.json:', e);
 		} finally {

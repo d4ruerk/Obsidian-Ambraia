@@ -260,7 +260,8 @@ describe('settings', () => {
 		const { plugin } = await setup();
 		const { AmbraiaSettingTab } = await import('../src/settingsTab');
 		const tab = new AmbraiaSettingTab(plugin.app, plugin);
-		expect(tab.getSettingDefinitions().length).toBeGreaterThan(0);
+		expect(typeof tab.display).toBe('function');
+		expect((tab as unknown as { getSettingDefinitions?: unknown }).getSettingDefinitions).toBeUndefined();
 		tab.display();
 		const tabs = [...tab.containerEl.querySelectorAll('.ambraia-set-tab')] as HTMLElement[];
 		expect(tabs.length).toBe(4);
