@@ -823,8 +823,9 @@ export async function insertTemplate(plugin: AmbraiaPlugin, t: Template) {
 			/* ignore malformed template YAML */
 		}
 		if (props) {
+			const validProps = props;
 			await plugin.app.fileManager.processFrontMatter(file, (fmo: Record<string, unknown>) => {
-				for (const [k, v] of Object.entries(props!)) if (!(k in fmo) && k !== 'created') fmo[k] = v;
+				for (const [k, v] of Object.entries(validProps)) if (!(k in fmo) && k !== 'created') fmo[k] = v;
 			});
 		}
 	}

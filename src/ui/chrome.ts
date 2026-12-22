@@ -68,7 +68,7 @@ export class AmbraiaChrome {
 	}
 
 	private syncBrandBar() {
-		const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+		const doc = document;
 		const host =
 			doc.querySelector<HTMLElement>('.titlebar-left') ??
 			doc.querySelector<HTMLElement>('.workspace-ribbon.mod-left') ??
@@ -97,7 +97,7 @@ export class AmbraiaChrome {
 	}
 
 	private syncExplorerHeading() {
-		const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+		const doc = document;
 		const explorers = doc.querySelectorAll<HTMLElement>('.workspace-leaf-content[data-type="file-explorer"]');
 		explorers.forEach((leaf) => {
 			let heading = leaf.querySelector<HTMLElement>('.ambraia-explorer-heading');
@@ -113,7 +113,7 @@ export class AmbraiaChrome {
 	}
 
 	private syncVaultIcon() {
-		const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+		const doc = document;
 		const profiles = doc.querySelectorAll<HTMLElement>('.workspace-sidedock-vault-profile');
 		profiles.forEach((profile) => {
 			const switcher = profile.querySelector<HTMLElement>('.workspace-drawer-vault-switcher') ?? profile;
@@ -180,7 +180,7 @@ export class AmbraiaChrome {
 	}
 
 	private removeAll() {
-		const doc = typeof activeDocument !== 'undefined' ? activeDocument : document;
+		const doc = document;
 		doc.querySelectorAll('.ambraia-brand-bar, .ambraia-explorer-heading, .ambraia-vault-icon').forEach((el) => el.remove());
 	}
 

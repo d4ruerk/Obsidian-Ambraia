@@ -112,10 +112,6 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 			);
 	}
 
-	display(): void {
-		this.render();
-	}
-
 	/** Obsidian 1.13+ declarative settings API: exposes Ambraia settings to Settings Search. */
 	getControlValue(key: string): unknown {
 		return (this.s as unknown as Record<string, unknown>)[key];
@@ -316,6 +312,13 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 						},
 					},
 				],
+			},
+			{
+				name: '',
+				searchable: false,
+				render: () => {
+					this.render();
+				},
 			},
 		];
 	}

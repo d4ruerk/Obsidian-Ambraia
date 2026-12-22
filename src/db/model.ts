@@ -187,18 +187,20 @@ export class FormulaCtx {
 			const low = col.toLowerCase();
 			fKey = Object.keys(this.cfg.formulas).find((k) => k.toLowerCase() === low);
 		}
-		const f = fKey ? this.cfg.formulas[fKey] : undefined;
-		if (typeof f === 'string') {
-			if (depth > 8) return null;
-			if (visiting.has(fKey!)) return null;
-			visiting.add(fKey!);
-			try {
-				return run(f, (name) => this.value(r, name, depth + 1, visiting));
-			} catch (e) {
-				this.errors.set(fKey!, e instanceof FormulaError ? e.message : String(e));
-				return null;
-			} finally {
-				visiting.delete(fKey!);
+		if (fKey) {
+			const f = this.cfg.formulas[fKey];
+			if (typeof f === 'string') {
+				if (depth > 8) return null;
+				if (visiting.has(fKey)) return null;
+				visiting.add(fKey);
+				try {
+					return run(f, (name) => this.value(r, name, depth + 1, visiting));
+				} catch (e) {
+					this.errors.set(fKey, e instanceof FormulaError ? e.message : String(e));
+					return null;
+				} finally {
+					visiting.delete(fKey);
+				}
 			}
 		}
 		return rawValue(r, col);
