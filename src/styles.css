@@ -655,20 +655,20 @@ body.ambraia-minimal.ambraia-minimal .markdown-rendered th {
 	color: var(--text-muted);
 	background: var(--ob-gray-bg);
 }
-body.ambraia-minimal a,
+body.ambraia-minimal .markdown-rendered a,
 body.ambraia-minimal .cm-link,
 body.ambraia-minimal .cm-hmd-internal-link {
 	color: inherit;
 	border-bottom: 1px solid rgba(55, 53, 47, 0.25);
 	transition: border-color 0.15s, color 0.15s;
 }
-body.ambraia-minimal a:hover,
+body.ambraia-minimal .markdown-rendered a:hover,
 body.ambraia-minimal .cm-link:hover,
 body.ambraia-minimal .cm-hmd-internal-link:hover {
 	border-bottom-color: currentColor;
 	color: var(--text-normal);
 }
-body.ambraia-minimal.theme-dark a,
+body.ambraia-minimal.theme-dark .markdown-rendered a,
 body.ambraia-minimal.theme-dark .cm-link,
 body.ambraia-minimal.theme-dark .cm-hmd-internal-link {
 	border-bottom-color: rgba(255, 255, 255, 0.25);
@@ -734,8 +734,7 @@ body.ambraia-minimal.ambraia-minimal .ambraia-header.has-banner .ambraia-page-ic
 	background: transparent;
 	box-shadow: none;
 }
-body.ambraia-minimal.ambraia-minimal .ambraia-page-icon,
-body.ambraia-minimal.ambraia-minimal .ambraia-page-icon:hover {
+body.ambraia-minimal.ambraia-minimal .ambraia-page-icon {
 	width: 78px;
 	height: 78px;
 	font-size: 72px;
@@ -751,7 +750,7 @@ body.ambraia-minimal.ambraia-minimal .ambraia-page-icon:hover {
 	will-change: transform;
 	backface-visibility: hidden;
 }
-body.ambraia-minimal .ambraia-page-icon:hover {
+body.ambraia-minimal.ambraia-minimal .ambraia-page-icon:hover {
 	transform: scale(1.06) translateZ(0);
 }
 
@@ -912,7 +911,7 @@ body.ambraia-minimal.is-mobile .mod-root .workspace-tab-header-container { borde
 .markdown-source-view.mod-cm6 .cm-scroller, .markdown-preview-view { container-type: inline-size; }
 .ambraia-banner {
 	position: relative; height: var(--ambraia-banner-height); overflow: hidden; border-radius: 4px;
-	width: 100cqw; max-width: none; margin-left: calc((100% - 100cqw) / 2);
+	width: 100cqw; max-width: none; margin-inline-start: calc((100% - 100cqw) / 2);
 	background-size: cover; background-position: center;
 }
 .ambraia-banner img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
@@ -932,7 +931,10 @@ body.ambraia-minimal.is-mobile .mod-root .workspace-tab-header-container { borde
 	background: transparent;
 	border: none;
 }
-.ambraia-banner:hover .ambraia-banner-controls, .ambraia-header.is-repositioning .ambraia-banner-controls { opacity: 1; }
+.ambraia-banner:hover .ambraia-banner-controls,
+.ambraia-banner:focus-within .ambraia-banner-controls,
+.is-mobile .ambraia-banner-controls,
+.ambraia-header.is-repositioning .ambraia-banner-controls { opacity: 1; }
 .ambraia-banner-controls.ambraia-banner-controls button {
 	background: rgba(30, 30, 30, 0.85);
 	color: var(--text-normal, #e4e4e4);
@@ -1287,8 +1289,8 @@ body.theme-dark .ambraia-cal-event { background: #2a2a2a; }
 .ambraia-cal-undated-list { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* phones */
-.is-phone .ambraia-page-icon { font-size: 56px; }
-.is-phone .ambraia-header.has-banner .ambraia-page-icon { margin-top: -30px; }
+body.is-phone.is-phone .ambraia-page-icon { font-size: 56px; width: 62px; height: 62px; }
+body.is-phone.is-phone .ambraia-header.has-banner .ambraia-page-icon { margin-top: -30px; }
 .is-phone .ambraia-db-search { width: 90px; }
 .is-phone .ambraia-cal-day { min-height: 64px; }
 .is-phone .ambraia-board-col { width: 220px; }
@@ -1396,7 +1398,7 @@ body.theme-dark .ambraia-cal-event { background: #2a2a2a; }
 .is-mobile .ambraia-auth-actions button,
 .is-phone .ambraia-auth-actions button { flex: 1 1 0; min-height: 36px; }
 @media (prefers-reduced-motion: reduce) {
-	body .ambraia-spin, body .ambraia-ai-spin, body .ambraia-pair-pulse, body .ambraia-ai-thinking-live { animation: none; }
+	body .ambraia-spin svg, body .ambraia-ai-spin svg, body .ambraia-ai-tool.is-running .ambraia-ai-tool-icon svg, body .ambraia-ai-typing, body .ambraia-cover-swatch.is-loading, body .ambraia-pair-pulse, body .ambraia-ai-thinking-live { animation: none; }
 }
 
 /* ---------- setup wizard */
@@ -2242,7 +2244,7 @@ html /* phones: icons + labels, the bar scrolls sideways smoothly */
 	margin: 0 0 14px 0;
 	padding: 8px 0;
 	position: sticky;
-	top: 0;
+	top: calc(var(--header-height, 48px) + env(safe-area-inset-top, 0px));
 	z-index: 20;
 	background: var(--background-primary);
 	justify-content: flex-start;
@@ -3440,5 +3442,386 @@ body.is-mobile.is-mobile .notice-container {
 	font-size: var(--font-ui-small);
 	color: var(--text-muted);
 }
+
+/* =========================================================================
+   Ambraia 1.2.0 — Floating-Card Shell & Redesign (Dark + Light)
+   ========================================================================= */
+body.ambraia-theme {
+	--ambraia-card-radius: 12px;
+	--ambraia-card-gap: 8px;
+	--ambraia-today-accent: #dc3545;
+}
+body.ambraia-theme.theme-dark {
+	--ambraia-canvas: #0b0b0d;
+	--ambraia-card-bg: #131316;
+	--ambraia-card-border: rgba(255, 255, 255, 0.08);
+	--ambraia-pill-bg: rgba(255, 255, 255, 0.035);
+	--ambraia-pill-hover: rgba(255, 255, 255, 0.075);
+	--background-primary: #131316;
+	--background-primary-alt: #18181c;
+	--background-secondary: #0b0b0d;
+	--background-secondary-alt: #0b0b0d;
+	--titlebar-background: #0b0b0d;
+	--titlebar-background-focused: #0b0b0d;
+	--tab-container-background: #0b0b0d;
+	--background-modifier-border: rgba(255, 255, 255, 0.08);
+	--ribbon-background: #0b0b0d;
+	--ribbon-background-collapsed: #0b0b0d;
+}
+body.ambraia-theme.theme-light {
+	--ambraia-canvas: #eff0f3;
+	--ambraia-card-bg: #ffffff;
+	--ambraia-card-border: rgba(0, 0, 0, 0.09);
+	--ambraia-pill-bg: rgba(0, 0, 0, 0.03);
+	--ambraia-pill-hover: rgba(0, 0, 0, 0.06);
+	--background-primary: #ffffff;
+	--background-primary-alt: #f7f7f9;
+	--background-secondary: #eff0f3;
+	--background-secondary-alt: #eff0f3;
+	--titlebar-background: #eff0f3;
+	--titlebar-background-focused: #eff0f3;
+	--tab-container-background: #eff0f3;
+	--background-modifier-border: rgba(0, 0, 0, 0.09);
+	--ribbon-background: #eff0f3;
+	--ribbon-background-collapsed: #eff0f3;
+}
+
+/* Desktop floating card workspace */
+body.ambraia-theme:not(.is-mobile) .workspace {
+	background: var(--ambraia-canvas);
+	padding: 0 var(--ambraia-card-gap) var(--ambraia-card-gap);
+	gap: var(--ambraia-card-gap);
+}
+body.ambraia-theme:not(.is-mobile) .workspace-split.mod-left-split > .workspace-tabs,
+body.ambraia-theme:not(.is-mobile) .workspace-split.mod-root > .workspace-tabs,
+body.ambraia-theme:not(.is-mobile) .workspace-split.mod-right-split > .workspace-tabs {
+	background: transparent;
+}
+body.ambraia-theme:not(.is-mobile) .workspace-split.mod-left-split .workspace-leaf-content[data-type='file-explorer'],
+body.ambraia-theme:not(.is-mobile) .workspace-split.mod-root .workspace-leaf-content {
+	background: var(--ambraia-card-bg);
+	border: 1px solid var(--ambraia-card-border);
+	border-radius: var(--ambraia-card-radius);
+	overflow: hidden;
+}
+body.ambraia-theme:not(.is-mobile) .workspace-split.mod-right-split .workspace-leaf-content[data-type='ambraia-calendar'] {
+	background: transparent;
+	border: none;
+	overflow: visible;
+}
+body.ambraia-theme:not(.is-mobile) .workspace-split.mod-left-split .workspace-tab-header-container,
+body.ambraia-theme:not(.is-mobile) .workspace-split.mod-right-split .workspace-tab-header-container {
+	background: transparent;
+	border-bottom: none;
+}
+body.ambraia-theme:not(.is-mobile) .workspace-leaf-resize-handle {
+	border-color: transparent;
+}
+body.ambraia-theme:not(.is-mobile) .workspace-ribbon.mod-left {
+	background: var(--ambraia-canvas);
+	border-right: none;
+}
+
+/* Top-left brand mark + dynamic Obsidian version */
+.ambraia-brand-bar {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 8px;
+	margin-inline-end: 6px;
+	flex: 0 0 auto;
+	user-select: none;
+	-webkit-app-region: no-drag;
+}
+.workspace-ribbon.mod-left > .ambraia-brand-bar {
+	flex-direction: column;
+	gap: 2px;
+	padding: 6px 2px 10px;
+	margin-inline-end: 0;
+}
+.ambraia-brand-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	color: #9b87f5;
+}
+.ambraia-brand-icon svg {
+	width: 18px;
+	height: 18px;
+}
+.ambraia-brand-name {
+	font-size: 13.5px;
+	font-weight: 700;
+	color: var(--text-normal);
+	letter-spacing: -0.01em;
+	line-height: 1;
+}
+.ambraia-brand-version {
+	font-size: 11px;
+	font-weight: 500;
+	color: var(--text-faint);
+	font-variant-numeric: tabular-nums;
+	line-height: 1;
+}
+.workspace-ribbon.mod-left > .ambraia-brand-bar .ambraia-brand-name {
+	display: none;
+}
+.workspace-ribbon.mod-left > .ambraia-brand-bar .ambraia-brand-version {
+	font-size: 9px;
+}
+
+/* Left "Note" floating card + bottom action toolbar */
+body.ambraia-theme .workspace-leaf-content[data-type='file-explorer'] {
+	display: flex;
+	flex-direction: column;
+}
+body.ambraia-theme .ambraia-explorer-heading {
+	order: 0;
+	padding: 14px 14px 8px;
+	font-size: 16px;
+	font-weight: 700;
+	color: var(--text-normal);
+	letter-spacing: -0.01em;
+	flex: 0 0 auto;
+}
+body.ambraia-theme .workspace-leaf-content[data-type='file-explorer'] .nav-files-container {
+	order: 1;
+	flex: 1 1 auto;
+	padding: 2px 8px 8px;
+}
+body.ambraia-theme .workspace-leaf-content[data-type='file-explorer'] .nav-header {
+	order: 2;
+	flex: 0 0 auto;
+	padding: 6px 8px;
+	border-top: 1px solid var(--ambraia-card-border);
+	border-bottom: none;
+	background: transparent;
+}
+body.ambraia-theme .workspace-leaf-content[data-type='file-explorer'] .nav-buttons-container {
+	justify-content: space-between;
+	gap: 4px;
+}
+body.ambraia-theme .workspace-sidedock-vault-profile {
+	background: var(--ambraia-card-bg);
+	border: 1px solid var(--ambraia-card-border);
+	border-radius: var(--ambraia-card-radius);
+	margin: var(--ambraia-card-gap) 0 0;
+	padding: 4px 8px;
+}
+body.ambraia-theme .ambraia-vault-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	margin-inline-end: 6px;
+	border-radius: 6px;
+	border: 1px solid transparent;
+	background: transparent;
+	color: var(--text-muted);
+	font-size: 15px;
+	line-height: 1;
+	flex: 0 0 auto;
+	cursor: pointer;
+	transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+body.ambraia-theme .ambraia-vault-icon:hover {
+	background: var(--ambraia-pill-hover);
+	border-color: var(--ambraia-card-border);
+	color: var(--text-normal);
+}
+body.ambraia-theme .ambraia-vault-icon svg {
+	width: 15px;
+	height: 15px;
+}
+body.ambraia-theme .ambraia-vault-icon img {
+	width: 18px;
+	height: 18px;
+	border-radius: 4px;
+	object-fit: cover;
+}
+
+/* Center editor card: centered bordered breadcrumb pill + rounded banner */
+body.ambraia-theme .workspace-split.mod-root .view-header {
+	background: transparent;
+	border-bottom: none;
+	padding: 8px 12px 2px;
+	height: auto;
+	min-height: 40px;
+}
+body.ambraia-theme .workspace-split.mod-root .view-header-title-container {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex: 1 1 auto;
+}
+body.ambraia-theme .workspace-split.mod-root .view-header-title-parent,
+body.ambraia-theme .workspace-split.mod-root .view-header-title {
+	font-size: 12.5px;
+}
+body.ambraia-theme .workspace-split.mod-root .view-header-title-wrapper {
+	display: inline-flex;
+	align-items: center;
+	padding: 3px 12px;
+	border-radius: 8px;
+	border: 1px solid var(--ambraia-card-border);
+	background: var(--ambraia-pill-bg);
+	max-width: 100%;
+}
+body.ambraia-theme .ambraia-banner {
+	border-radius: var(--ambraia-card-radius);
+	overflow: hidden;
+}
+body.ambraia-theme.ambraia-minimal .ambraia-banner {
+	border-radius: var(--ambraia-card-radius);
+}
+
+/* Standalone page-link cards (Live Preview & Reading View) */
+body.ambraia-theme .cm-line.ambraia-page-link-line {
+	display: flex;
+	align-items: center;
+	padding: 9px 14px;
+	margin: 6px 0;
+	border-radius: 8px;
+	border: 1px solid var(--ambraia-card-border);
+	background: var(--ambraia-pill-bg);
+	transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+body.ambraia-theme .cm-line.ambraia-page-link-line:hover {
+	background: var(--ambraia-pill-hover);
+	border-color: var(--background-modifier-border-hover, rgba(255, 255, 255, 0.16));
+}
+body.ambraia-theme .cm-line.ambraia-page-link-line .cm-hmd-internal-link,
+body.ambraia-theme .cm-line.ambraia-page-link-line .cm-underline,
+body.ambraia-theme .markdown-rendered p.ambraia-page-link-card a.internal-link {
+	border-bottom-width: 0;
+	font-weight: 500;
+	color: var(--text-normal);
+}
+body.ambraia-theme .markdown-rendered p.ambraia-page-link-card {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 9px 14px;
+	margin: 6px 0;
+	border-radius: 8px;
+	border: 1px solid var(--ambraia-card-border);
+	background: var(--ambraia-pill-bg);
+	transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+body.ambraia-theme .markdown-rendered p.ambraia-page-link-card:hover {
+	background: var(--ambraia-pill-hover);
+	border-color: var(--background-modifier-border-hover, rgba(255, 255, 255, 0.16));
+}
+
+/* Right sidebar: 2 stacked floating cards (Calendario + Agenda) */
+body.ambraia-theme .ambraia-calendar {
+	display: flex;
+	flex-direction: column;
+	gap: var(--ambraia-card-gap);
+	padding: 0;
+	background: transparent;
+}
+body.ambraia-theme .ambraia-calv-card {
+	background: var(--ambraia-card-bg);
+	border: 1px solid var(--ambraia-card-border);
+	border-radius: var(--ambraia-card-radius);
+	padding: 14px 12px 12px;
+}
+body.ambraia-theme .ambraia-calv-heading {
+	text-align: center;
+	font-size: 16px;
+	font-weight: 700;
+	color: var(--text-normal);
+	letter-spacing: -0.01em;
+	margin: 0 0 10px;
+}
+body.ambraia-theme .ambraia-calv-head {
+	margin-bottom: 10px;
+	align-items: center;
+}
+body.ambraia-theme .ambraia-calv-month {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	padding: 4px 14px;
+	border-radius: 8px;
+	border: 1px solid var(--ambraia-card-border);
+	background: var(--ambraia-pill-bg);
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text-normal);
+	transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+body.ambraia-theme .ambraia-calv-month:hover {
+	background: var(--ambraia-pill-hover);
+}
+body.ambraia-theme .ambraia-calv-dow {
+	text-transform: uppercase;
+	font-size: 10.5px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	color: var(--text-faint);
+}
+body.ambraia-theme .ambraia-calv-day.is-today .ambraia-calv-num {
+	background: var(--ambraia-today-accent);
+	color: #ffffff;
+	border-radius: 6px;
+	font-weight: 700;
+	min-width: 24px;
+	height: 24px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0 4px;
+}
+body.ambraia-theme .ambraia-calv-day.is-selected:not(.is-today) .ambraia-calv-num {
+	border: 1px solid var(--ambraia-card-border);
+	background: var(--ambraia-pill-hover);
+	border-radius: 6px;
+}
+body.ambraia-theme .ambraia-calv-agenda-card {
+	background: var(--ambraia-card-bg);
+	border: 1px solid var(--ambraia-card-border);
+	border-radius: var(--ambraia-card-radius);
+	padding: 12px 14px;
+	margin-top: 0;
+}
+body.ambraia-theme .ambraia-calv-agenda-card.is-empty {
+	padding: 0;
+}
+.ambraia-calv-empty-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 12px 14px;
+	cursor: pointer;
+	border-radius: var(--ambraia-card-radius);
+	transition: background-color 0.14s ease;
+}
+.ambraia-calv-empty-row:hover {
+	background: var(--ambraia-pill-hover);
+}
+.ambraia-calv-empty-row-left {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--text-muted);
+	font-size: 13px;
+	font-weight: 500;
+}
+.ambraia-calv-empty-row-left .ambraia-calv-empty-icon {
+	display: inline-flex;
+	align-items: center;
+	opacity: 0.7;
+}
+.ambraia-calv-empty-row-left .ambraia-calv-empty-icon svg {
+	width: 16px;
+	height: 16px;
+}
+
 
 

@@ -24,6 +24,10 @@ function cmRef(view: EditorView, from: number, to: number, sourcePath: string): 
 			return parseEmbed(view.state.sliceDoc(f, t));
 		},
 		async write(next) {
+			if (f < 0 || t > view.state.doc.length) {
+				new Notice(tx('La nota è cambiata, riprova.'));
+				return false;
+			}
 			const cur = view.state.sliceDoc(f, t);
 			if (cur !== original && !parseEmbed(cur)) {
 				new Notice(tx('La nota è cambiata, riprova.'));
@@ -59,7 +63,7 @@ function vaultRef(plugin: AmbraiaPlugin, file: TFile, name: string, nth: number)
 	};
 }
 
-const SIZES: [string, number | null, string][] = [
+const sizes = (): [string, number | null, string][] => [
 	['S', 240, tx('Piccola')],
 	['M', 440, tx('Media grandezza')],
 	['L', 720, tx('Grande')],
@@ -111,7 +115,7 @@ function buildItems(plugin: AmbraiaPlugin, ref: EmbedRef, e: Embed, after: () =>
 		if (await ref.write(formatEmbed(fn(cur)))) after();
 	};
 	const items: BarItem[] = [];
-	for (const [label, w, tip] of SIZES) {
+	for (const [label, w, tip] of sizes()) {
 		items.push({ text: label, label: `${tip} (${w}px)`, active: e.width === w, cls: 'is-text', onClick: () => update((x) => ({ ...x, width: w, height: null })) });
 	}
 	items.push({ icon: 'maximize', label: tx('Dimensione originale'), active: !e.width, onClick: () => update((x) => ({ ...x, width: null, height: null })) });
@@ -190,7 +194,7 @@ function buildItems(plugin: AmbraiaPlugin, ref: EmbedRef, e: Embed, after: () =>
 				m.addItem((i) =>
 					i.setTitle(tx('Scarica nel vault')).setIcon('download').onClick(async () => {
 						try {
-							const r = await requestUrl({ url: e.target, headers: { 'User-Agent': 'Ambraia/1.1.5 (+https://github.com/d4ruerk/Obsidian-Ambraia)' } });
+							const r = await requestUrl({ url: e.target, headers: { 'User-Agent': 'Ambraia/1.2.0 (+https://github.com/d4ruerk/Obsidian-Ambraia)' } });
 							const ext = extFromContentType(r.headers['content-type'] ?? '');
 							let base = 'immagine';
 							try {
@@ -304,7 +308,9 @@ export class ImageClickTools {
 			ref = cmRef(cm, cands[0].from, cands[0].to, view.file.path);
 		} else {
 			const root = t.closest('.markdown-reading-view')!;
-			const same = Array.from(root.querySelectorAll('img')).filter((im) => this.nameOf(im, im.closest('.internal-embed')) === name);
+			const same = Array.from(root.querySelectorAll('img'))
+				.filter((im) => !im.closest('.ambraia-header, .ambraia-db, .ambraia-banner, .callout-icon'))
+				.filter((im) => this.nameOf(im, im.closest('.internal-embed')) === name);
 			const nth = Math.max(0, same.indexOf(t));
 			ref = vaultRef(this.plugin, view.file, name, nth);
 		}

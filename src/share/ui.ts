@@ -705,6 +705,8 @@ export class SharesModal extends Modal {
 
 /** Opens a link received from someone else, inside Obsidian (same checks as the web page). */
 export class OpenShareModal extends Modal {
+	private closed = false;
+	private busy = false;
 	constructor(
 		app: App,
 		private feature: SharingFeature,
@@ -723,17 +725,25 @@ export class OpenShareModal extends Modal {
 		const status = el.createDiv({ cls: 'ambraia-share-status' });
 		const out = el.createDiv({ cls: 'ambraia-share-rendered markdown-rendered' });
 		const go = async () => {
-			out.empty();
-			status.setText('');
+			if (this.busy) return;
 			const link = input.value.trim();
 			if (!link) return;
+			this.busy = true;
+			out.empty();
+			status.setText('');
 			try {
-				const opened = await this.feature.openLink(link, pw.value, (s) => status.setText(s === 'waiting' ? tx('Attendo un dispositivo di chi ha condiviso la nota…') : tx('Verifico la password…')));
+				const opened = await this.feature.openLink(link, pw.value, (s) => {
+					if (!this.closed) status.setText(s === 'waiting' ? tx('Attendo un dispositivo di chi ha condiviso la nota…') : tx('Verifico la password…'));
+				});
+				if (this.closed) return;
 				this.show(out, status, opened);
 			} catch (e) {
+				if (this.closed) return;
 				const code = e instanceof ShareError ? e.code : 'corrupt';
 				status.setText(code === 'password' && !pw.value ? tx('Questa nota è protetta da una password.') : failureText(code));
 				if (code === 'password') pw.focus();
+			} finally {
+				this.busy = false;
 			}
 		};
 		new Setting(el).addButton((b) => b.setButtonText(tx('Apri')).setCta().onClick(() => void go()));
@@ -771,7 +781,15 @@ export class OpenShareModal extends Modal {
 								area.value = r.text;
 								status.setText(r.merged ? tx('Salvato, unito alle modifiche fatte nel frattempo.') : tx('Salvato.'));
 							} catch (e) {
-								if (e instanceof ConflictError) base = e.current;
+								if (e instanceof ConflictError) {
+									base = e.current;
+									const userDraft = area.value;
+									area.value = e.current;
+									body.querySelectorAll('.ambraia-share-yours').forEach((x) => x.remove());
+									const yours = body.createEl('textarea', { cls: 'ambraia-share-editor ambraia-share-yours' });
+									yours.readOnly = true;
+									yours.value = userDraft;
+								}
 								status.setText(failureText(e instanceof ShareError ? e.code : 'corrupt'));
 							} finally {
 								s.setDisabled(false);
@@ -783,6 +801,7 @@ export class OpenShareModal extends Modal {
 	}
 
 	onClose() {
+		this.closed = true;
 		this.contentEl.empty();
 	}
 }
@@ -822,7 +841,15 @@ export class ShareAdvancedModal extends Modal {
 				t.inputEl.addEventListener('change', () => {
 					void (async () => {
 						const v = t.getValue().trim() || DEFAULT_SETTINGS[key];
-						if (!/^https:\/\/[^\s/]+/i.test(v)) {
+						let validUrl = false;
+						try {
+							const parsed = new URL(v);
+							const h = parsed.hostname.toLowerCase();
+							validUrl = parsed.protocol === 'https:' && h !== 'localhost' && !h.endsWith('.local') && !/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.)/.test(h) && !h.startsWith('[');
+						} catch {
+							validUrl = false;
+						}
+						if (!validUrl) {
 							new Notice(tx('Serve un indirizzo https://'));
 							t.setValue(s[key]);
 							return;

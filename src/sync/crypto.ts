@@ -556,7 +556,7 @@ export async function encryptIndexRecordV2(
 	header.set(idxSalt, 5);
 	header.set(nonce, 37);
 	const pt = te.encode(JSON.stringify(payload));
-	const padded = new Uint8Array(padmeSize(pt.length));
+	const padded = new Uint8Array(padmeSize(4 + pt.length));
 	writeU32BE(padded, 0, pt.length);
 	padded.set(pt, 4);
 	let key: Uint8Array | null = null;
@@ -704,7 +704,12 @@ function validLegacyKdf(k: LegacyKdf): boolean {
 }
 
 export function parseKeyfileLegacy(data: ArrayBuffer | string): KeyfileV1 {
-	const k = JSON.parse(typeof data === 'string' ? data : td.decode(data)) as KeyfileV1;
+	let k: KeyfileV1;
+	try {
+		k = JSON.parse(typeof data === 'string' ? data : td.decode(data)) as KeyfileV1;
+	} catch {
+		throw new IntegrityError('Damaged legacy keyfile JSON');
+	}
 	if (k?.format !== 'ambraia-crypt' || k.v !== 1 || !ALGS.includes(k.alg) || !validLegacyKdf(k.kdf) || typeof k.wrap !== 'string' || typeof k.salt !== 'string') {
 		throw new IntegrityError('Unsupported or damaged v1 keyfile');
 	}
@@ -713,28 +718,33 @@ export function parseKeyfileLegacy(data: ArrayBuffer | string): KeyfileV1 {
 
 export async function unlockKeyfileLegacy(k: KeyfileV1, password: string): Promise<Uint8Array> {
 	const pw = te.encode(password.normalize('NFC'));
-	const salt = unb64(k.salt);
-	let kek: Uint8Array;
-	if (k.kdf.type === 'argon2id') {
-		kek = await deriveArgon2id(pw, salt, { ...k.kdf, dkLen: 32 });
-	} else {
-		const bk = await subtle().importKey('raw', pw, 'PBKDF2', false, ['deriveBits']);
-		kek = new Uint8Array(await subtle().deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: own(salt), iterations: k.kdf.i }, bk, 256));
-	}
-	const aad = te.encode(
-		JSON.stringify([k.format, k.v, k.alg, k.names, k.kdf.type === 'argon2id' ? [k.kdf.m, k.kdf.t, k.kdf.p] : [k.kdf.i], k.salt, k.kid]),
-	);
-	const w = unb64(k.wrap);
-	if (w.length < 28) {
-		zeroize(pw, kek);
-		throw new IntegrityError('Truncated legacy keyfile wrap');
-	}
+	let kek: Uint8Array | null = null;
 	try {
-		const dek = new Uint8Array(await subtle().decrypt({ name: 'AES-GCM', iv: w.slice(0, 12), additionalData: aad }, await aesKey(kek, 'AES-GCM'), w.slice(12)));
-		if (dek.length !== 32) throw new Error('len');
-		return dek;
-	} catch {
-		throw new WrongKeyError('wrong-key');
+		let salt: Uint8Array;
+		let w: Uint8Array;
+		try {
+			salt = unb64(k.salt);
+			w = unb64(k.wrap);
+		} catch {
+			throw new IntegrityError('Corrupt legacy keyfile encoding');
+		}
+		if (w.length < 28) throw new IntegrityError('Truncated legacy keyfile wrap');
+		if (k.kdf.type === 'argon2id') {
+			kek = await deriveArgon2id(pw, salt, { ...k.kdf, dkLen: 32 });
+		} else {
+			const bk = await subtle().importKey('raw', pw, 'PBKDF2', false, ['deriveBits']);
+			kek = new Uint8Array(await subtle().deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: own(salt), iterations: k.kdf.i }, bk, 256));
+		}
+		const aad = te.encode(
+			JSON.stringify([k.format, k.v, k.alg, k.names, k.kdf.type === 'argon2id' ? [k.kdf.m, k.kdf.t, k.kdf.p] : [k.kdf.i], k.salt, k.kid]),
+		);
+		try {
+			const dek = new Uint8Array(await subtle().decrypt({ name: 'AES-GCM', iv: w.slice(0, 12), additionalData: aad }, await aesKey(kek, 'AES-GCM'), w.slice(12)));
+			if (dek.length !== 32) throw new Error('len');
+			return dek;
+		} catch {
+			throw new WrongKeyError('wrong-key');
+		}
 	} finally {
 		zeroize(pw, kek);
 	}

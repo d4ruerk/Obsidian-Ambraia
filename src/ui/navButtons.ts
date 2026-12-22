@@ -42,6 +42,9 @@ export class NavButtons {
 	constructor(private plugin: AmbraiaPlugin) {}
 
 	apply(container: HTMLElement) {
+		for (const old of this.bars) {
+			if (!old.isConnected) this.bars.delete(old);
+		}
 		const bar = container.querySelector<HTMLElement>('.nav-header .nav-buttons-container');
 		if (!bar) return;
 		this.bars.add(bar);
@@ -104,11 +107,12 @@ export class NavButtons {
 				if (nativeNew) {
 					// the original handler creates the note where Obsidian would
 					const s = this.plugin.settings;
+					const prev = s.newNoteMenu;
 					s.newNoteMenu = false;
 					try {
 						nativeNew();
 					} finally {
-						s.newNoteMenu = true;
+						s.newNoteMenu = prev;
 					}
 				} else commandsOf(app).executeCommandById('file-explorer:new-file');
 			}),

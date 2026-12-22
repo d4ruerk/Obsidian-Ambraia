@@ -1,6 +1,6 @@
 import { RangeSetBuilder } from '@codemirror/state';
 import { Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate, WidgetType } from '@codemirror/view';
-import { MarkdownPostProcessorContext, TFile } from 'obsidian';
+import { editorLivePreviewField, MarkdownPostProcessorContext, TFile } from 'obsidian';
 import type AmbraiaPlugin from '../main';
 import { tx } from '../i18n';
 
@@ -27,7 +27,7 @@ export interface NumberedTaskMatch {
 	body: string;
 }
 
-const FORM_A_RE = /^(\s*)([-*+]\s+)(\[([ xX])\]\s+(\d{1,4})(?=\s|$))(.*)$/;
+const FORM_A_RE = /^(\s*)((?:[-*+]\s+)?)(\[([ xX])\]\s+(\d{1,4})(?=\s|$))(.*)$/;
 const FORM_B_RE = /^(\s*)(\d{1,4})(\s+\[([ xX])\](?=\s|$))(.*)$/;
 const FORM_C_RE = /^(\s*)(\[(\d{1,4})\])(?!\s*[:([])(\s+)(.*)$/;
 
@@ -82,7 +82,7 @@ export function toggleNumberedTaskLine(line: string): string | null {
 	const mark = next ? 'x' : ' ';
 	if (t.form === 'A') return `${t.indent}${t.bullet}[${mark}] ${t.number}${t.body}`;
 	if (t.form === 'B') return `${t.indent}${t.number} [${mark}]${t.body}`;
-	// Form C: `[1] testo` -> `[x] 1 testo`
+	// Form C: `[1] testo` -> `[x] 1 testo` (matches optional-bullet FORM_A_RE so toggling back works)
 	return `${t.indent}[${mark}] ${t.number}${t.body}`;
 }
 
@@ -254,16 +254,26 @@ export function numberedTasksExtension(plugin: AmbraiaPlugin) {
 			}
 			build(view: EditorView): DecorationSet {
 				if (!plugin.settings.numberedTasks) return Decoration.none;
+				let live = true;
+				try {
+					live = view.state.field<boolean>(editorLivePreviewField as never);
+				} catch {
+					/* not an Obsidian editor */
+				}
+				if (!live) return Decoration.none;
 				const builder = new RangeSetBuilder<Decoration>();
 				const doc = view.state.doc;
 				const selLine = doc.lineAt(view.state.selection.main.head).number;
 				const allLines: string[] = [];
 				for (let i = 1; i <= doc.lines; i++) allLines.push(doc.line(i).text);
 				const skip = isSkippableLines(allLines);
+				let lastLine = 0;
 				for (const { from, to } of view.visibleRanges) {
 					let lineNo = doc.lineAt(from).number;
 					const endNo = doc.lineAt(to).number;
 					for (; lineNo <= endNo; lineNo++) {
+						if (lineNo <= lastLine) continue;
+						lastLine = lineNo;
 						if (lineNo === selLine || skip[lineNo - 1]) continue;
 						const line = doc.line(lineNo);
 						const t = parseNumberedTaskLine(line.text);

@@ -48,6 +48,7 @@ type VfsAction =
 	| { kind: 'delete-remote'; path: string; node: VfsNode; isFolder: boolean }
 	| { kind: 'delete-local'; path: string; local: VfsLocalInfo; node?: VfsNode; isFolder: boolean }
 	| { kind: 'conflict'; path: string; node: VfsNode; local: VfsLocalInfo }
+	| { kind: 'clash-rename'; path: string; node: VfsNode; local: VfsLocalInfo }
 	| { kind: 'drop-base'; path: string }
 	| { kind: 'touch-base'; path: string; local: VfsLocalInfo };
 
@@ -60,6 +61,7 @@ const isUpload = (a: VfsAction) => a.kind === 'upload-new' || a.kind === 'upload
 export class VfsSyncEngine {
 	private report: SyncReport = emptyReport();
 	private baseRollback: Map<string, BaseEntry | undefined> | null = null;
+	private curInv: VfsRemoteInventory | null = null;
 
 	constructor(
 		public state: SyncState,
@@ -199,6 +201,7 @@ export class VfsSyncEngine {
 		const root = await this.remote.ensureRoot(true);
 		this.state.rootId = root.id;
 		const inv: VfsRemoteInventory = await this.remote.scanInventory(root.id);
+		this.curInv = inv;
 
 		const vfs = JSON.parse(JSON.stringify(this.state.vfs ?? emptyVfsState(this.remote.vaultId))) as VfsState;
 		const appliedSet = new Set(vfs.appliedDeltas);
@@ -271,8 +274,8 @@ export class VfsSyncEngine {
 			for (const c of merged.collisions) {
 				if (c.sameContent) {
 					outbound.set(c.duplicate.nodeId, vfs.nodes[c.duplicate.nodeId]);
-				} else if (isMergeable(c.path) && this.opts.conflictMode !== 'copy' && c.canonical.blobId && c.duplicate.blobId) {
-					await this.mergeNodeCollision(c.canonical, c.duplicate, vfs, outbound);
+				} else if (isMergeable(c.path) && this.opts.conflictMode !== 'copy' && c.canonical.blobId && c.duplicate.blobId && (await this.mergeNodeCollision(c.canonical, c.duplicate, vfs, outbound))) {
+					// merged cleanly
 				} else {
 					const renamed = conflictCopyPath(c.path, c.duplicate.writer, this.opts.conflictLabel ?? 'conflitto');
 					const clk = this.nextClock(vfs);
@@ -407,6 +410,8 @@ export class VfsSyncEngine {
 		]);
 		candidates.delete('');
 
+		const baseSizePrePlan = Object.keys(this.state.base).length;
+		const baseFilesPrePlan = Object.entries(this.state.base).filter(([p, b]) => !b.isFolder && !CONFLICT_COPY.test(p)).length;
 		const actions: VfsAction[] = [];
 		for (const p of candidates) {
 			if (this.local.isIgnored(p)) continue;
@@ -420,19 +425,9 @@ export class VfsSyncEngine {
 			}
 			if (R && R.kind === 'file' && (R.size ?? 0) > this.opts.maxFileSize && !entry) continue;
 
-			// File <-> folder clash
+			// File <-> folder clash (deferred to execute phase so MassDeleteError can abort cleanly)
 			if (entry && R && entry.isFolder !== (R.kind === 'folder')) {
-				const np = conflictCopyPath(p, R.writer, this.opts.conflictLabel ?? 'conflitto');
-				await this.vaultLock(async () => {
-					this.opts.onLocalWrite?.(p, '');
-					this.opts.onLocalWrite?.(np, '');
-					await this.local.rename(p, np);
-				});
-				this.markBaseRollback(p);
-				delete this.state.base[p];
-				this.report.conflicts.push(np);
-				this.report.retry.push(np);
-				actions.push(R.kind === 'folder' ? { kind: 'mkdir-local', path: p, node: R } : { kind: 'download', path: p, node: R, local: null });
+				actions.push({ kind: 'clash-rename', path: p, node: R, local: { entry } });
 				continue;
 			}
 
@@ -518,8 +513,8 @@ export class VfsSyncEngine {
 
 		const deletions = actions.filter((a) => (a.kind === 'delete-local' || a.kind === 'delete-remote') && !CONFLICT_COPY.test(a.path));
 		const threshold = this.opts.massDeleteThreshold ?? 25;
-		const baseSize = Object.keys(this.state.base).length;
-		const baseFiles = Object.entries(this.state.base).filter(([p, b]) => !b.isFolder && !CONFLICT_COPY.test(p)).length;
+		const baseSize = baseSizePrePlan;
+		const baseFiles = baseFilesPrePlan;
 		const localDeletes = deletions.filter((d) => d.kind === 'delete-local' && !d.isFolder).length;
 		const wipe = localDeletes >= 3 && localDeletes >= baseFiles;
 		if (!this.opts.allowMassDelete && ((deletions.length > threshold && deletions.length > baseSize * 0.3) || wipe)) {
@@ -555,7 +550,7 @@ export class VfsSyncEngine {
 			}
 			try {
 				await this.executeAction(a, vfs, remoteByPath, outbound);
-				if (++opsDone % 10 === 0) await this.opts.onProgress?.(this.state);
+				if (++opsDone % 10 === 0 && outbound.size === 0) await this.opts.onProgress?.(this.state);
 			} catch (e) {
 				if (e instanceof NetworkError || e instanceof AuthError) throw e;
 				if (e instanceof QuotaError) {
@@ -785,9 +780,35 @@ export class VfsSyncEngine {
 				this.report.uploaded.push(a.path);
 				return;
 			}
+			case 'clash-rename': {
+				const baseNp = conflictCopyPath(a.path, a.node.writer, this.opts.conflictLabel ?? 'conflitto');
+				let np = baseNp;
+				let suffix = 2;
+				while ((await this.local.stat(np)) || remoteByPath.has(np) || this.state.base[np]) {
+					const bDot = baseNp.lastIndexOf('.');
+					np = bDot > baseNp.lastIndexOf('/') ? `${baseNp.slice(0, bDot)} ${suffix}${baseNp.slice(bDot)}` : `${baseNp} ${suffix}`;
+					suffix++;
+				}
+				await this.vaultLock(async () => {
+					this.opts.onLocalWrite?.(a.path, '');
+					this.opts.onLocalWrite?.(np, '');
+					await this.local.rename(a.path, np);
+				});
+				this.markBaseRollback(a.path);
+				delete this.state.base[a.path];
+				this.report.conflicts.push(np);
+				this.report.retry.push(np);
+				await this.executeAction(
+					a.node.kind === 'folder' ? { kind: 'mkdir-local', path: a.path, node: a.node } : { kind: 'download', path: a.path, node: a.node, local: null },
+					vfs,
+					remoteByPath,
+					outbound,
+				);
+				return;
+			}
 			case 'download': {
 				if (!a.node.bucket || !a.node.blobId) return;
-				const { content, meta } = await this.remote.downloadBlob(a.node.bucket, a.node.blobId);
+				const { content, meta } = await this.remote.downloadBlob(a.node.bucket, a.node.blobId, this.curInv?.blobs.get(a.node.blobId)?.file);
 				const sha = await sha256Hex(content);
 				if (a.node.contentSha256 && a.node.contentSha256 !== sha && meta.sha256 !== sha) {
 					this.report.retry.push(a.path);
@@ -885,7 +906,7 @@ export class VfsSyncEngine {
 		outbound: Map<string, VfsNode>,
 	) {
 		if (!a.node.bucket || !a.node.blobId) return;
-		const { content: remoteData } = await this.remote.downloadBlob(a.node.bucket, a.node.blobId);
+		const { content: remoteData } = await this.remote.downloadBlob(a.node.bucket, a.node.blobId, this.curInv?.blobs.get(a.node.blobId)?.file);
 		const remoteSha = await sha256Hex(remoteData);
 		const localData = await this.local.read(a.path);
 		const localSha = await sha256Hex(localData);
@@ -898,18 +919,33 @@ export class VfsSyncEngine {
 		}
 
 		if (this.opts.conflictMode === 'copy') {
+			if (!(await this.localStillMatches(a.path, a.local))) {
+				this.report.retry.push(a.path);
+				return;
+			}
 			const baseCp = conflictCopyPath(a.path, a.node.writer, this.opts.conflictLabel ?? 'conflitto');
 			let cp = baseCp;
 			let suffix = 2;
+			let reuse = false;
 			while ((await this.local.stat(cp)) || remoteByPath.has(cp) || this.state.base[cp]) {
+				const existing = await this.local.stat(cp);
+				if (existing && !existing.isFolder) {
+					const existingSha = await sha256Hex(await this.local.read(cp)).catch(() => '');
+					if (existingSha === remoteSha) {
+						reuse = true;
+						break;
+					}
+				}
 				const bDot = baseCp.lastIndexOf('.');
 				cp = bDot > baseCp.lastIndexOf('/') ? `${baseCp.slice(0, bDot)} ${suffix}${baseCp.slice(bDot)}` : `${baseCp} ${suffix}`;
 				suffix++;
 			}
-			await this.vaultLock(async () => {
-				this.opts.onLocalWrite?.(cp, remoteSha);
-				await this.local.write(cp, remoteData);
-			});
+			if (!reuse) {
+				await this.vaultLock(async () => {
+					this.opts.onLocalWrite?.(cp, remoteSha);
+					await this.local.write(cp, remoteData);
+				});
+			}
 			// Upload local version as update on node, and keep remote conflict copy as separate node
 			const st = await this.local.stat(a.path);
 			const { objectId, bucket } = await this.remote.uploadBlob(
@@ -996,7 +1032,7 @@ export class VfsSyncEngine {
 						const ancId = a.node.parentBlobId ?? B.blobId!;
 						try {
 							const ancBucket = B.bucket ?? (await this.remote.bucketForBlob(ancId));
-							const anc = await this.remote.downloadBlob(ancBucket, ancId);
+							const anc = await this.remote.downloadBlob(ancBucket, ancId, this.curInv?.blobs.get(ancId)?.file);
 							bt = decodeText(anc.content);
 						} catch {
 							/* fallback if ancestor already GC'd */
@@ -1074,19 +1110,19 @@ export class VfsSyncEngine {
 		dup: VfsNode,
 		vfs: { clock: number; nodes: Record<string, VfsNode> },
 		outbound: Map<string, VfsNode>,
-	) {
-		if (!canonical.bucket || !canonical.blobId || !dup.bucket || !dup.blobId) return;
+	): Promise<boolean> {
+		if (!canonical.bucket || !canonical.blobId || !dup.bucket || !dup.blobId) return false;
 		try {
 			const [cBlob, dBlob] = await Promise.all([
-				this.remote.downloadBlob(canonical.bucket, canonical.blobId),
-				this.remote.downloadBlob(dup.bucket, dup.blobId),
+				this.remote.downloadBlob(canonical.bucket, canonical.blobId, this.curInv?.blobs.get(canonical.blobId)?.file),
+				this.remote.downloadBlob(dup.bucket, dup.blobId, this.curInv?.blobs.get(dup.blobId)?.file),
 			]);
 			const ct = decodeText(cBlob.content);
 			const dt = decodeText(dBlob.content);
-			if (ct === null || dt === null) return;
+			if (ct === null || dt === null) return false;
 			const dupFirst = dup.mtime > canonical.mtime;
 			const mergedText = dupFirst ? merge2(ct, dt) : merge2(dt, ct);
-			if (mergedText === null) return;
+			if (mergedText === null) return false;
 			const mergedBuf = enc(mergedText);
 			const sha = await sha256Hex(mergedBuf);
 			const up = await this.remote.uploadBlob(
@@ -1122,8 +1158,9 @@ export class VfsSyncEngine {
 			outbound.set(nextCanon.nodeId, nextCanon);
 			outbound.set(tombDup.nodeId, tombDup);
 			this.report.merged.push(canonical.path);
+			return true;
 		} catch (e) {
-			if (e instanceof HttpError && e.status === 404) return;
+			if (e instanceof HttpError && e.status === 404) return false;
 			throw e;
 		}
 	}

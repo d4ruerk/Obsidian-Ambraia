@@ -93,10 +93,10 @@ function renderBlocks(doc: Doc, root: HTMLElement, lines: string[], depth: numbe
 		const fence = FENCE.exec(line);
 		if (fence) {
 			flush();
-			const close = fence[1][0].repeat(fence[1].length);
+			const closeRe = new RegExp(`^\\s*${fence[1][0]}{${fence[1].length},}\\s*$`);
 			const body: string[] = [];
 			i++;
-			while (i < lines.length && !lines[i].trim().startsWith(close)) body.push(lines[i++]);
+			while (i < lines.length && !closeRe.test(lines[i])) body.push(lines[i++]);
 			i++;
 			const pre = el(doc, 'pre');
 			const code = el(doc, 'code', fence[2] ? `language-${fence[2].replace(/[^\w-]/g, '')}` : '', body.join('\n'));
@@ -202,7 +202,7 @@ function renderList(doc: Doc, root: HTMLElement, lines: string[], start: number,
 		if (!m) break;
 		const ind = m[1].replace(/\t/g, '    ').length;
 		if (ind < indent) break;
-		if (ind > indent) {
+		if (ind > indent && depth < 8) {
 			const lastLi = list.lastElementChild as HTMLElement | null;
 			i = renderList(doc, lastLi ?? list, lines, i, depth + 1);
 			continue;

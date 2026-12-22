@@ -40,7 +40,9 @@ export class OneDrive implements RemoteAPI {
 		private http: HttpFn,
 		private token: (force?: boolean) => Promise<string>,
 		private folder: string,
-	) {}
+	) {
+		this.folder = folder.trim().replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+	}
 
 	private req(r: HttpRequest, auth = true): Promise<HttpResponse> {
 		return apiRequest(this.http, auth ? this.token : null, r, {
@@ -214,9 +216,14 @@ export class OneDrive implements RemoteAPI {
 		start: async () => (await this.pages(`${API}/root/delta?token=latest`)).delta ?? '',
 		changed: async (token) => {
 			if (!token) return { changed: true, token: await this.probe.start() };
-			const p = await this.get<Page>(token);
-			if ((p.value?.length ?? 0) > 0 || p['@odata.nextLink']) return { changed: true, token: await this.probe.start() };
-			return { changed: false, token: p['@odata.deltaLink'] ?? token };
+			try {
+				const p = await this.get<Page>(token);
+				if ((p.value?.length ?? 0) > 0 || p['@odata.nextLink']) return { changed: true, token: await this.probe.start() };
+				return { changed: false, token: p['@odata.deltaLink'] ?? token };
+			} catch (e) {
+				if (e instanceof HttpError && e.status === 410) return { changed: true, token: await this.probe.start() };
+				throw e;
+			}
 		},
 	};
 
@@ -246,6 +253,7 @@ export class OneDrive implements RemoteAPI {
 				// the upload URL is pre-authenticated: never send the bearer token to it
 				let chunkErr: unknown;
 				let uploaded = false;
+				let nextOffset = end;
 				for (let attempt = 0; attempt < 3; attempt++) {
 					try {
 						res = await this.req({ url: uploadUrl, method: 'PUT', headers: { 'Content-Range': `bytes ${o}-${end - 1}/${data.byteLength}` }, contentType: 'application/octet-stream', body: data.slice(o, end) }, false);
@@ -261,7 +269,7 @@ export class OneDrive implements RemoteAPI {
 							if (next) {
 								const parsed = Number(next.split('-')[0]);
 								if (Number.isFinite(parsed) && parsed > o && parsed <= data.byteLength) {
-									o = parsed;
+									nextOffset = parsed;
 									uploaded = true;
 									break;
 								}
@@ -272,9 +280,13 @@ export class OneDrive implements RemoteAPI {
 					}
 				}
 				if (!uploaded) throw chunkErr instanceof Error ? chunkErr : new Error(String(chunkErr ?? 'OneDrive chunk upload failed'));
-				if (end > o) o = end;
+				o = nextOffset;
 			}
-			return res!.json as Item;
+			const finalItem = res?.json as Item | undefined;
+			if (!finalItem?.id) {
+				return await this.get<Item>(`${API}/${target}`);
+			}
+			return finalItem;
 		} catch (e) {
 			await this.req({ url: uploadUrl, method: 'DELETE' }, false).catch(() => undefined);
 			throw e;
@@ -285,8 +297,8 @@ export class OneDrive implements RemoteAPI {
 		return this.toRemote(await this.put(`items/${enc(parentId)}:/${enc(name)}:`, data, 'fail'));
 	}
 
-	async update(id: string, data: ArrayBuffer, prev?: RemoteFile): Promise<RemoteFile> {
-		const ifMatch = this.etags.get(id) ?? (prev?.rev && prev.rev.startsWith('"') ? prev.rev : undefined);
+	async update(id: string, data: ArrayBuffer, _prev?: RemoteFile): Promise<RemoteFile> {
+		const ifMatch = this.etags.get(id);
 		return this.toRemote(await this.put(`items/${enc(id)}`, data, 'replace', ifMatch));
 	}
 

@@ -99,7 +99,9 @@ function moveLines(view: EditorView, dir: -1 | 1): boolean {
 	const s = view.state.selection.main;
 	const shift = dir < 0 ? -(other.length + 1) : other.length + 1;
 	const changes = dir < 0 ? { from: other.from, to, insert: block + '\n' + other.text } : { from, to: other.to, insert: other.text + '\n' + block };
-	view.dispatch({ changes, selection: EditorSelection.range(s.anchor + shift, s.head + shift), userEvent: 'move.line', scrollIntoView: true });
+	const maxLen = doc.length;
+	const clamp = (n: number) => Math.max(0, Math.min(maxLen, n));
+	view.dispatch({ changes, selection: EditorSelection.range(clamp(s.anchor + shift), clamp(s.head + shift)), userEvent: 'move.line', scrollIntoView: true });
 	return true;
 }
 

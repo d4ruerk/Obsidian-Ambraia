@@ -810,15 +810,23 @@ export async function insertTemplate(plugin: AmbraiaPlugin, t: Template) {
 		return;
 	}
 	const text = await templateText(plugin.app, t, file.basename);
-	const m = /^---\n([\s\S]*?)\n---\n?/.exec(text);
+	const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
 	const body = m ? text.slice(m[0].length) : text;
-	ed.replaceSelection(body.replace(/^# \{\{title\}\}\n\n?|^# .*\n\n?/, ''));
+	ed.replaceSelection(body.replace(/^# \{\{title\}\}\r?\n\r?\n?|^# .*\r?\n\r?\n?/, ''));
 	if (m) {
 		const { parseYaml } = await import('obsidian');
-		const props = parseYaml(m[1]) as Record<string, unknown>;
-		await plugin.app.fileManager.processFrontMatter(file, (fmo: Record<string, unknown>) => {
-			for (const [k, v] of Object.entries(props ?? {})) if (!(k in fmo) && k !== 'created') fmo[k] = v;
-		});
+		let props: Record<string, unknown> | null = null;
+		try {
+			const parsed: unknown = parseYaml(m[1]);
+			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) props = parsed as Record<string, unknown>;
+		} catch {
+			/* ignore malformed template YAML */
+		}
+		if (props) {
+			await plugin.app.fileManager.processFrontMatter(file, (fmo: Record<string, unknown>) => {
+				for (const [k, v] of Object.entries(props!)) if (!(k in fmo) && k !== 'created') fmo[k] = v;
+			});
+		}
 	}
 }
 
@@ -882,7 +890,7 @@ export class TemplatePicker extends Modal {
 		this.navEl = body.createDiv({ cls: 'ambraia-tpl-nav', attr: { role: 'tablist' } });
 		this.gridEl = body.createDiv({ cls: 'ambraia-tpl-grid', attr: { role: 'listbox' } });
 		this.previewEl = body.createDiv('ambraia-tpl-preview');
-		if (this.recent().length) this.cat = 'recent';
+		if (this.recent().some((id) => this.all.some((t) => t.id === id))) this.cat = 'recent';
 		this.draw();
 		window.setTimeout(() => input.focus(), 30);
 	}
@@ -939,7 +947,7 @@ export class TemplatePicker extends Modal {
 			txt.createDiv({ cls: 'ambraia-tpl-card-name', text: t.name });
 			txt.createDiv({ cls: 'ambraia-tpl-card-desc', text: t.desc });
 			card.onmouseenter = () => this.select(i, false);
-			card.onclick = () => (Platform.isPhone ? this.use(t) : this.select(i, false));
+			card.onclick = () => (Platform.isMobile || this.previewEl.offsetParent === null ? this.use(t) : this.select(i, false));
 			card.ondblclick = () => this.use(t);
 		});
 		this.select(Math.min(this.sel, Math.max(0, this.shown.length - 1)), false);

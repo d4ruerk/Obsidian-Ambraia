@@ -96,7 +96,7 @@ class IconWidget extends WidgetType {
 		super();
 	}
 	eq(o: IconWidget): boolean {
-		return o.file === this.file && o.icon === this.icon && o.from === this.from;
+		return o.file === this.file && o.icon === this.icon && o.from === this.from && o.to === this.to;
 	}
 	toDOM(view: EditorView): HTMLElement {
 		const el = createSpan();
@@ -151,6 +151,7 @@ function build(plugin: AmbraiaPlugin, view: EditorView): DecorationSet {
 	}
 	const sel = view.state.selection.ranges;
 	const mc = plugin.app.metadataCache;
+	const decoratedLines = new Set<number>();
 	for (const { from, to } of view.visibleRanges) {
 		const text = view.state.doc.sliceString(from, to);
 		for (const l of findLinks(text, from)) {
@@ -163,6 +164,12 @@ function build(plugin: AmbraiaPlugin, view: EditorView): DecorationSet {
 			}
 			if (!file || (file.extension !== 'md' && file.extension !== 'canvas')) continue;
 			if (inSkippedNode(view, l.from + 2)) continue;
+			const line = view.state.doc.lineAt(l.from);
+			const linkRaw = view.state.doc.sliceString(l.from, l.to).trim();
+			if (!decoratedLines.has(line.from) && line.text.trim() === linkRaw) {
+				decoratedLines.add(line.from);
+				b.add(line.from, line.from, Decoration.line({ attributes: { class: 'ambraia-page-link-line' } }));
+			}
 			const icon = getIconFor(plugin, file, false);
 			b.add(l.from, l.from, Decoration.widget({ widget: new IconWidget(plugin, file, icon, l.from, l.to), side: 1 }));
 		}
@@ -215,6 +222,11 @@ export function linkIconPostProcessor(plugin: AmbraiaPlugin): MarkdownPostProces
 			});
 			a.before(ic);
 			a.addClass('ambraia-page-link');
+			const p = a.parentElement;
+			if (p && p.tagName === 'P' && p.querySelectorAll('a.internal-link').length === 1) {
+				const rest = Array.from(p.childNodes).every((n) => n === a || n === ic || (n.nodeType === 3 && !(n.textContent ?? '').trim()));
+				if (rest) p.addClass('ambraia-page-link-card');
+			}
 		}
 	};
 }
@@ -246,6 +258,7 @@ export function calloutPostProcessor(): MarkdownPostProcessor {
 export function calloutLivePreviewExtension(): Extension {
 	return ViewPlugin.fromClass(
 		class {
+			private rafId: number | null = null;
 			constructor(view: EditorView) {
 				this.check(view);
 			}
@@ -255,10 +268,19 @@ export function calloutLivePreviewExtension(): Extension {
 				}
 			}
 			check(view: EditorView) {
-				window.requestAnimationFrame(() => {
+				if (this.rafId !== null) window.cancelAnimationFrame(this.rafId);
+				this.rafId = window.requestAnimationFrame(() => {
+					this.rafId = null;
+					if (!view.dom.isConnected) return;
 					const callouts = view.dom.querySelectorAll<HTMLElement>('.callout');
 					for (const c of Array.from(callouts)) tagCallout(c);
 				});
+			}
+			destroy() {
+				if (this.rafId !== null) {
+					window.cancelAnimationFrame(this.rafId);
+					this.rafId = null;
+				}
 			}
 		},
 	);

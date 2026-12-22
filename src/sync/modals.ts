@@ -17,6 +17,7 @@ export class MassDeleteModal extends Modal {
 		private err: MassDeleteError,
 		private where: string,
 		private cb: (c: 'allow' | 'restore') => void | Promise<void>,
+		private onDismiss?: () => void,
 	) {
 		super(app);
 	}
@@ -39,6 +40,7 @@ export class MassDeleteModal extends Modal {
 	onClose() {
 		this.contentEl.empty();
 		// Neutral dismissal (Esc/backdrop) leaves sync paused instead of forcing 'restore' (#224)
+		if (!this.chosen) this.onDismiss?.();
 	}
 }
 

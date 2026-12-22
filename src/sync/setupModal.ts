@@ -15,6 +15,7 @@ import { helpButton, link } from './help';
 import { createOneTimePairLink, PairLinkSession } from './pairLink';
 import { CloudFolderPickerModal, PairRedeemModal } from './modals';
 import { renderQrSvg } from './qr';
+import { copyToClipboard } from '../ui/util';
 import { tx } from '../i18n';
 
 type Step = 'choose' | 'link' | 'connect' | 'folder' | 'encrypt' | 'done' | 'reauth-warn';
@@ -437,7 +438,7 @@ export class SetupModal extends Modal {
 		const { verifier, challenge, state } = await createPkce();
 		if (providerMeta(p).flow === 'loopback' && desktop) {
 			try {
-				this.loopback = startLoopback((good) => loopbackPage(good));
+				this.loopback = startLoopback((good) => loopbackPage(good), state);
 				const port = await waitListening(this.loopback);
 				const redirect = p === 'onedrive' ? `http://localhost:${port}` : `http://127.0.0.1:${port}`;
 				window.open(authUrl(p, base.clientId ?? '', challenge, state, redirect));
@@ -500,11 +501,7 @@ export class SetupModal extends Modal {
 		const row = box.createDiv({ cls: 'ambraia-auth-actions' });
 		const open = row.createEl('button', { cls: 'mod-cta', text: tx('Copia il codice e apri la pagina') });
 		open.onclick = async () => {
-			try {
-				await navigator.clipboard.writeText(d.userCode);
-			} catch {
-				/* on screen */
-			}
+			await copyToClipboard(d.userCode);
 			if (/^https:\/\//i.test(d.verifyUrl)) window.open(d.verifyUrl);
 		};
 		status.setText(tx('In attesa dell’accesso…'));
@@ -851,6 +848,10 @@ export class SetupModal extends Modal {
 					status.setText(tx('Chiave troppo debole: usa almeno 12 caratteri misti o premi il dado per generarne una.'));
 					return;
 				}
+				if (!keys.acknowledged()) {
+					status.setText(tx('Conferma di aver salvato la chiave principale prima di continuare.'));
+					return;
+				}
 			}
 			status.setText(tx('Avvio la protezione completa in background…'));
 			t.sharedKey = shared || !peers.length;
@@ -967,11 +968,10 @@ export class PairModal extends Modal {
 		linkBox.createEl('code', { cls: 'ambraia-pair-url', text: session.url });
 		const copyBtn = linkBox.createEl('button', { cls: 'mod-cta ambraia-pair-copy', text: tx('Copia link') });
 		copyBtn.onclick = async () => {
-			try {
-				await navigator.clipboard.writeText(session.url);
+			if (await copyToClipboard(session.url)) {
 				copyBtn.setText(tx('Copiato ✓'));
 				new Notice(tx('Link monouso copiato negli appunti.'));
-			} catch {
+			} else {
 				new Notice(tx('Copia non riuscita: seleziona e copia il link.'));
 			}
 		};
@@ -1091,10 +1091,9 @@ export function newKeyFields(box: HTMLElement, changed: (pw: string) => void) {
 			.setTooltip(tx('Copia la chiave'))
 			.onClick(async () => {
 				if (!pw) return;
-				try {
-					await navigator.clipboard.writeText(pw);
+				if (await copyToClipboard(pw)) {
 					new Notice(tx('Chiave copiata: incollala nel gestore di password, poi svuota gli appunti.'), 6000);
-				} catch {
+				} else {
 					new Notice(tx('Copia non riuscita: selezionala e copiala a mano.'));
 				}
 			}),
@@ -1198,6 +1197,8 @@ export class EncryptionModal extends Modal {
 				if (!pw) return;
 			} else if (strength(pw) < MIN_STRENGTH) {
 				return void status.setText(tx('Chiave troppo debole: usa almeno 12 caratteri misti o premi il dado per generarne una.'));
+			} else if (!keys.acknowledged()) {
+				return void status.setText(tx('Conferma di aver salvato la chiave principale prima di continuare.'));
 			}
 			btn.disabled = true;
 			status.setText(tx('Attendi…'));

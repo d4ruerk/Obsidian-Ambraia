@@ -39,7 +39,7 @@ export class FloatingBar {
 
 	show(items: BarItem[], anchor: Anchor, key = '') {
 		const doc = activeDocument;
-		if (this.el && key && key === this.key) {
+		if (this.el && this.el.ownerDocument === doc && key && key === this.key) {
 			this.anchor = anchor;
 			this.position();
 			return;

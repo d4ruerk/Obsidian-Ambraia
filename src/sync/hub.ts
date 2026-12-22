@@ -242,6 +242,10 @@ export class SyncHub {
 
 	async unload() {
 		for (const m of this.managers) await m.unload();
+		this.alerts.clear();
+		this.reloadNotice?.hide();
+		this.reloadNotice = null;
+		document.body.removeClass('ambraia-hide-native-sync');
 	}
 
 	private reconcileChain: Promise<void> = Promise.resolve();

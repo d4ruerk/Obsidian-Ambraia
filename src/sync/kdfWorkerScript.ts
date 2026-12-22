@@ -34,7 +34,7 @@ ctx.onmessage = (ev: MessageEvent<KdfRequest>) => {
 		out.fill(0);
 		ctx.postMessage({ id, ok: true, key: copy }, [copy.buffer]);
 	} catch (e) {
-		password.fill(0);
+		if (password instanceof Uint8Array) password.fill(0);
 		ctx.postMessage({ id, ok: false, error: (e as Error)?.message ?? String(e) });
 	}
 };

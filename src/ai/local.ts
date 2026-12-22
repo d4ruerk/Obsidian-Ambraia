@@ -17,7 +17,7 @@ export interface NetRes {
 export type Net = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; binary?: boolean }) => Promise<NetRes>;
 
 /** Honest user agent: sites can see that the request comes from Ambraia on behalf of the user. */
-const UA = 'Mozilla/5.0 (compatible; Ambraia/1.1.5; +https://github.com/d4ruerk/Obsidian-Ambraia)';
+const UA = 'Mozilla/5.0 (compatible; Ambraia/1.2.0; +https://github.com/d4ruerk/Obsidian-Ambraia)';
 
 function acceptLang(): string {
 	try {
@@ -95,7 +95,7 @@ function safeDecode(s: string): string {
 	}
 }
 
-function isBlockedHost(host: string): boolean {
+export function isBlockedHost(host: string): boolean {
 	const h = host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
 	if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h === 'metadata.google.internal') return true;
 	const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
@@ -113,6 +113,12 @@ function isBlockedHost(host: string): boolean {
 		if (/^(fc|fd|fe[89ab])/i.test(h)) return true;
 		const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(h);
 		if (mapped) return isBlockedHost(mapped[1]);
+		const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(h);
+		if (mappedHex) {
+			const hi = parseInt(mappedHex[1], 16);
+			const lo = parseInt(mappedHex[2], 16);
+			return isBlockedHost(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+		}
 	}
 	return false;
 }
@@ -279,14 +285,17 @@ export async function pdfText(buf: ArrayBuffer, maxPages = 300): Promise<string>
 	const pdfjs = (await loadPdfJs()) as { getDocument(o: unknown): { promise: Promise<PdfDoc> } };
 	const doc = await pdfjs.getDocument({ data: new Uint8Array(buf.slice(0)) }).promise;
 	const pages: string[] = [];
-	for (let i = 1; i <= Math.min(doc.numPages, maxPages); i++) {
-		const page = await doc.getPage(i);
-		const tc = await page.getTextContent();
-		let s = '';
-		for (const it of tc.items as { str?: string; hasEOL?: boolean }[]) s += (it.str ?? '') + (it.hasEOL ? '\n' : '');
-		pages.push(tidy(s));
+	try {
+		for (let i = 1; i <= Math.min(doc.numPages, maxPages); i++) {
+			const page = await doc.getPage(i);
+			const tc = await page.getTextContent();
+			let s = '';
+			for (const it of tc.items as { str?: string; hasEOL?: boolean }[]) s += (it.str ?? '') + (it.hasEOL ? '\n' : '');
+			pages.push(tidy(s));
+		}
+	} finally {
+		await doc.destroy?.();
 	}
-	void doc.destroy?.();
 	if (!pages.some((p) => p.trim())) return '';
 	return pages.map((p, i) => tx('[Pagina {0}]\n{1}', i + 1, p)).join('\n\n');
 }
@@ -375,8 +384,23 @@ export interface WebDoc {
 const webCache = new Map<string, { at: number; doc: WebDoc }>();
 
 export function youtubeId(url: string): string | null {
-	const m = /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})/.exec(url);
-	return m ? m[1] : null;
+	try {
+		const u = new URL(url);
+		const host = u.hostname.toLowerCase();
+		if (host === 'youtu.be') {
+			const m = /^\/([\w-]{11})(?:$|[/?#])/.exec(u.pathname);
+			return m ? m[1] : null;
+		}
+		if (/^(?:www\.|m\.|music\.)?youtube(?:-nocookie)?\.com$/.test(host)) {
+			const v = u.searchParams.get('v');
+			if (v && /^[\w-]{11}$/.test(v)) return v;
+			const m = /^\/(?:shorts|embed|live)\/([\w-]{11})(?:$|[/?#])/.exec(u.pathname);
+			return m ? m[1] : null;
+		}
+	} catch {
+		/* invalid URL */
+	}
+	return null;
 }
 
 /** JSON value starting at `s[i]` (`{` or `[`), string-aware bracket matching. */
@@ -475,14 +499,14 @@ const YT_PROMPT =
 export async function youtubeVideo(id: string, ctx: WebCtx = {}): Promise<WebDoc> {
 	const url = 'https://www.youtube.com/watch?v=' + id;
 	let title = tx('Video YouTube {0}', id);
-	const r = await net('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(url));
-	if (r.status < 400) {
-		try {
+	try {
+		const r = await net('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(url));
+		if (r.status < 400) {
 			const j = JSON.parse(r.text) as { title?: string; author_name?: string };
 			if (j.title) title = `${j.title}${j.author_name ? ' – ' + j.author_name : ''}`;
-		} catch {
-			/* keep the generic title */
 		}
+	} catch {
+		/* keep the generic title */
 	}
 	const notes: string[] = [];
 	if (ctx.youtube !== 'title' && ctx.geminiKey) {
@@ -518,7 +542,12 @@ export async function youtubeVideo(id: string, ctx: WebCtx = {}): Promise<WebDoc
 async function xPost(url: string): Promise<WebDoc> {
 	const r = await net('https://publish.twitter.com/oembed?omit_script=1&url=' + encodeURIComponent(url));
 	if (r.status >= 400) throw new Error(tx('Post non disponibile (HTTP {0}).', r.status));
-	const j = JSON.parse(r.text) as { html?: string; author_name?: string };
+	let j: { html?: string; author_name?: string };
+	try {
+		j = JSON.parse(r.text) as { html?: string; author_name?: string };
+	} catch {
+		throw new Error(tx('Post non disponibile (HTTP {0}).', r.status));
+	}
 	return { url, title: tx('Post di {0}', j.author_name ?? 'X'), text: htmlToText(j.html ?? '').text, kind: 'x' };
 }
 
@@ -543,10 +572,26 @@ export async function fetchWeb(url: string, ctx: WebCtx = {}): Promise<WebDoc> {
 		const ext = /\.(pdf|docx|pptx|xlsx|odt|odp|ods|epub)(?:[?#]|$)/i.exec(url)?.[1]?.toLowerCase();
 		const r = await net(url, { binary: !!ext });
 		if (r.status >= 400) throw new Error(tx('La pagina ha risposto con errore HTTP {0}.', r.status));
-		const ct = r.headers['content-type'] ?? '';
+		const ct = (r.headers['content-type'] ?? '').toLowerCase();
+		const ctExt = ct.includes('wordprocessingml')
+			? 'docx'
+			: ct.includes('presentationml')
+				? 'pptx'
+				: ct.includes('spreadsheetml')
+					? 'xlsx'
+					: ct.includes('opendocument.text')
+						? 'odt'
+						: ct.includes('opendocument.presentation')
+							? 'odp'
+							: ct.includes('opendocument.spreadsheet')
+								? 'ods'
+								: ct.includes('epub')
+									? 'epub'
+									: undefined;
+		const effExt = ext ?? ctExt;
 		const name = safeDecode(url.split(/[?#]/)[0].split('/').pop() || url);
-		if (r.arrayBuffer && (ext === 'pdf' || ct.includes('pdf'))) doc = { url, title: name, text: await pdfText(r.arrayBuffer), kind: 'pdf' };
-		else if (r.arrayBuffer && ext) doc = { url, title: name, text: await officeText(r.arrayBuffer, ext), kind: 'documento' };
+		if (r.arrayBuffer && (effExt === 'pdf' || ct.includes('pdf'))) doc = { url, title: name, text: await pdfText(r.arrayBuffer), kind: 'pdf' };
+		else if (r.arrayBuffer && effExt) doc = { url, title: name, text: await officeText(r.arrayBuffer, effExt), kind: 'documento' };
 		else if (/html|xml/.test(ct) || /^\s*</.test(r.text)) {
 			const h = htmlToText(r.text);
 			doc = { url, title: h.title || url, text: h.text, kind: 'pagina' };

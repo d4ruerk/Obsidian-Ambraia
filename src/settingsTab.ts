@@ -1,4 +1,4 @@
-import { App, Menu, Notice, PluginSettingTab, setIcon, Setting } from 'obsidian';
+import { App, Menu, Notice, PluginSettingTab, setIcon, Setting, type SettingDefinitionItem } from 'obsidian';
 import { formatBytes } from './sync/health';
 import type AmbraiaPlugin from './main';
 import { LogModal, SyncManager } from './sync/manager';
@@ -78,6 +78,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 	private section: SectionId = 'general';
 	private bodyEl: HTMLElement | null = null;
 	private tabsEl: HTMLElement | null = null;
+	private dragRaf = 0;
 	private hoverBound = false;
 	/** Re-draws the section currently open (the tab bar stays where it is). */
 	private redraw: () => void = () => this.renderSection();
@@ -113,6 +114,210 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 
 	display(): void {
 		this.render();
+	}
+
+	/** Obsidian 1.13+ declarative settings API: exposes Ambraia settings to Settings Search. */
+	getControlValue(key: string): unknown {
+		return (this.s as unknown as Record<string, unknown>)[key];
+	}
+
+	setControlValue(key: string, value: unknown): void {
+		const bag = this.s as unknown as Record<string, unknown>;
+		bag[key] = value;
+		if (key === 'ambraiaTheme' || key === 'minimalUI') {
+			this.s.ambraiaTheme = Boolean(value);
+			this.s.minimalUI = Boolean(value);
+		}
+		if (key === 'language') {
+			setLanguage(String(value || 'auto'));
+			this.plugin.explorer?.refreshNav?.();
+		}
+		void this.save(true);
+	}
+
+	getSettingDefinitions(): SettingDefinitionItem[] {
+		const langOptions: Record<string, string> = { auto: tx('Automatica'), ...LANGS };
+		return [
+			{
+				type: 'group',
+				heading: tx('Generale'),
+				items: [
+					{
+						name: tx('Lingua'),
+						desc: tx('“Automatica” usa la lingua di Obsidian.'),
+						control: { type: 'dropdown', key: 'language', defaultValue: 'auto', options: langOptions },
+					},
+					{
+						name: tx('Nuova Interfaccia e Tema Ambraia'),
+						desc: tx('Rinnova l’aspetto di Obsidian con il Tema Ambraia: barre laterali morbide, schede e menu arrotondati, tipografia, colori, tabelle e callout curati in chiaro e in scuro.'),
+						control: { type: 'toggle', key: 'ambraiaTheme', defaultValue: true },
+					},
+					{
+						name: tx('Nascondi le proprietà'),
+						control: { type: 'toggle', key: 'hideProperties', defaultValue: true },
+					},
+					{
+						name: tx('Mostra copertina e icona'),
+						control: { type: 'toggle', key: 'showHeader', defaultValue: true },
+					},
+					{
+						name: tx('Icone nell’esplora file'),
+						control: { type: 'toggle', key: 'explorerIcons', defaultValue: true },
+					},
+					{
+						name: tx('Note cartella'),
+						control: { type: 'toggle', key: 'folderNotes', defaultValue: true },
+					},
+					{
+						name: tx('Menu nota compatto'),
+						control: { type: 'toggle', key: 'compactNoteMenu', defaultValue: true },
+					},
+					{
+						name: tx('Aggiorna i link automaticamente'),
+						control: { type: 'toggle', key: 'autoUpdateLinks', defaultValue: true },
+					},
+				],
+			},
+			{
+				type: 'group',
+				heading: tx('Editor'),
+				items: [
+					{
+						name: tx('Menu slash'),
+						control: { type: 'toggle', key: 'slashMenu', defaultValue: true },
+					},
+					{
+						name: tx('Barra di selezione'),
+						control: { type: 'toggle', key: 'selectionToolbar', defaultValue: true },
+					},
+					{
+						name: tx('Barra immagini'),
+						control: { type: 'toggle', key: 'imageToolbar', defaultValue: true },
+					},
+					{
+						name: tx('Menzioni con @'),
+						control: { type: 'toggle', key: 'mentions', defaultValue: true },
+					},
+					{
+						name: tx('Icone nei link interni'),
+						control: { type: 'toggle', key: 'linkIcons', defaultValue: true },
+					},
+					{
+						name: tx('Scorciatoie da tastiera'),
+						control: { type: 'toggle', key: 'shortcuts', defaultValue: true },
+					},
+					{
+						name: tx('Lista attività numerata'),
+						desc: tx('Rende interattive e numerabili le liste attività come [1], [ ] 1 o 1 [ ].'),
+						control: { type: 'toggle', key: 'numberedTasks', defaultValue: true },
+					},
+					{
+						name: tx('Ottimizza le immagini'),
+						desc: tx('Le immagini grandi aggiunte con Ambraia vengono ridotte e salvate in WebP: occupano molto meno spazio.'),
+						control: { type: 'toggle', key: 'optimizeImages', defaultValue: true },
+					},
+					{
+						name: tx('Formato immagini'),
+						desc: tx('Formato di destinazione per l’ottimizzazione delle immagini del vault.'),
+						control: {
+							type: 'dropdown',
+							key: 'imageFormat',
+							defaultValue: 'webp',
+							options: { webp: 'WebP', avif: 'AVIF', jpeg: 'JPEG', original: tx('Originale') },
+						},
+					},
+					{
+						name: tx('Ottimizza automaticamente le nuove immagini'),
+						desc: tx('Converte le nuove immagini appena create nel vault (ignora quelle scaricate dalla sincronizzazione).'),
+						control: { type: 'toggle', key: 'autoOptimizeImages', defaultValue: false },
+					},
+				],
+			},
+			{
+				type: 'group',
+				heading: tx('Calendario'),
+				items: [
+					{
+						name: tx('Mostra attività con scadenza'),
+						control: { type: 'toggle', key: 'calendarShowTasks', defaultValue: true },
+					},
+					{
+						name: tx('Apri calendario all’avvio'),
+						control: { type: 'toggle', key: 'calendarOnStart', defaultValue: true },
+					},
+					{
+						name: tx('Note settimanali'),
+						control: { type: 'toggle', key: 'weeklyNotes', defaultValue: false },
+					},
+				],
+			},
+			{
+				type: 'group',
+				heading: tx('Sincronizzazione'),
+				items: [
+					{
+						name: tx('Sincronizza le note'),
+						control: { type: 'toggle', key: 'syncNotes', defaultValue: true },
+					},
+					{
+						name: tx('Sincronizza impostazioni'),
+						control: { type: 'toggle', key: 'syncConfigSettings', defaultValue: true },
+					},
+					{
+						name: tx('Sincronizza aspetto'),
+						control: { type: 'toggle', key: 'syncConfigAppearance', defaultValue: true },
+					},
+					{
+						name: tx('Sincronizza plugin'),
+						control: { type: 'toggle', key: 'syncConfigPlugins', defaultValue: true },
+					},
+					{
+						name: tx('Indicatore nella barra di stato'),
+						control: { type: 'toggle', key: 'syncStatusBar', defaultValue: true },
+					},
+					{
+						name: tx('Notifica conflitti'),
+						control: { type: 'toggle', key: 'notifyConflicts', defaultValue: true },
+					},
+					{
+						name: tx('Notifiche di sistema'),
+						control: { type: 'toggle', key: 'notifySystem', defaultValue: true },
+					},
+				],
+			},
+			{
+				type: 'group',
+				heading: tx('AI'),
+				items: [
+					{
+						name: tx('Abilita AI'),
+						control: { type: 'toggle', key: 'aiEnabled', defaultValue: false },
+					},
+					{
+						name: tx('Memoria a lungo termine'),
+						control: { type: 'toggle', key: 'aiMemory', defaultValue: false },
+					},
+					{
+						name: tx('Modalità predefinita AI'),
+						control: {
+							type: 'dropdown',
+							key: 'aiDefaultMode',
+							defaultValue: 'chat',
+							options: { chat: tx('Chat'), vault: tx('Vault'), agent: tx('Agente') },
+						},
+					},
+					{
+						name: tx('Ricerca web AI'),
+						control: {
+							type: 'dropdown',
+							key: 'aiWebSearch',
+							defaultValue: 'auto',
+							options: { off: tx('Disattivata'), auto: tx('Automatica'), searxng: 'SearXNG' },
+						},
+					},
+				],
+			},
+		];
 	}
 
 	private sections(): { id: SectionId; icon: string; name: string; desc: string; draw: (el: HTMLElement) => void }[] {
@@ -258,7 +463,8 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 				const curCenter = cur.offsetLeft + cur.offsetWidth / 2;
 				const nextCenter = next.offsetLeft + next.offsetWidth / 2;
 				if (px >= curCenter && px <= nextCenter) {
-					const progress = Math.max(0, Math.min(1, (px - curCenter) / (nextCenter - curCenter)));
+					const span = nextCenter - curCenter;
+					const progress = span > 0 ? Math.max(0, Math.min(1, (px - curCenter) / span)) : 0;
 					w = cur.offsetWidth + (next.offsetWidth - cur.offsetWidth) * progress;
 					x = cur.offsetLeft + (next.offsetLeft - cur.offsetLeft) * progress;
 					break;
@@ -294,6 +500,9 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 
 			if (v || Math.abs(targetX - curX) > 0.25 || Math.abs(targetW - curW) > 0.25) {
 				raf = window.requestAnimationFrame(frame);
+				this.dragRaf = raf;
+			} else {
+				this.dragRaf = 0;
 			}
 		};
 
@@ -427,7 +636,8 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 				d.setValue(this.s.language || 'auto').onChange(async (v) => {
 					this.s.language = v;
 					setLanguage(v);
-					await this.save();
+					await this.save(true);
+					this.plugin.explorer?.refreshNav?.();
 					this.render();
 				});
 			});
@@ -1182,8 +1392,13 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 
 	hide() {
 		document.body.removeClass('ambraia-settings-hover');
+		if (this.dragRaf) {
+			window.cancelAnimationFrame(this.dragRaf);
+			this.dragRaf = 0;
+		}
 		this.gliderObserver?.disconnect();
 		this.gliderObserver = null;
+		this.glider = null;
 		this.statusLine = null;
 		this.targetDots.clear();
 		this.bodyEl = null;

@@ -188,7 +188,11 @@ export class LocalFolder implements RemoteAPI {
 	async space(): Promise<Space | null> {
 		const statfs = (this.fs as unknown as { statfs?: (p: string) => Promise<{ bsize: number; blocks: number; bavail: number }> }).statfs;
 		if (!statfs) return null;
-		const s = await statfs.call(this.fs, this.rootAbs).catch(() => statfs.call(this.fs, this.path.dirname(this.rootAbs)));
+		const s = await statfs
+			.call(this.fs, this.rootAbs)
+			.catch(() => statfs.call(this.fs, this.path.dirname(this.rootAbs)))
+			.catch(() => null);
+		if (!s) return null;
 		const total = Number(s.blocks) * Number(s.bsize);
 		return total > 0 ? { used: total - Number(s.bavail) * Number(s.bsize), total } : null;
 	}

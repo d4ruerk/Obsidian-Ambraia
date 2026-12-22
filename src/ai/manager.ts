@@ -80,14 +80,22 @@ class SemanticIndex {
 	async save() {
 		if (!this.data) return;
 		const data = this.data;
-		this.saving = (this.saving ?? Promise.resolve()).then(async () => {
-			await ensureStateDir(this.ai.plugin.app);
-			await this.ai.plugin.app.vault.adapter.write(this.path, JSON.stringify(packVectors(data)));
-		});
-		await this.saving;
+		const next = (this.saving ?? Promise.resolve())
+			.catch(() => undefined)
+			.then(async () => {
+				await ensureStateDir(this.ai.plugin.app);
+				await this.ai.plugin.app.vault.adapter.write(this.path, JSON.stringify(packVectors(data)));
+			});
+		this.saving = next;
+		try {
+			await next;
+		} finally {
+			if (this.saving === next) this.saving = null;
+		}
 	}
 
 	async clear() {
+		if (this.saving) await this.saving.catch(() => undefined);
 		this.data = null;
 		try {
 			await this.ai.plugin.app.vault.adapter.remove(this.path);
@@ -114,6 +122,8 @@ class SemanticIndex {
 			for (const p of Object.keys(d.files)) if (!keep.has(p)) delete d.files[p];
 			const todo = files.filter((f) => d.files[f.path]?.mtime !== f.stat.mtime);
 			let done = 0;
+			let succeeded = 0;
+			let consecutiveFails = 0;
 			let sinceSave = 0;
 			for (const f of todo) {
 				try {
@@ -122,8 +132,12 @@ class SemanticIndex {
 					const vectors: number[][] = [];
 					for (let i = 0; i < chunks.length; i += 16) vectors.push(...(await embed(this.ai.transport, ep, chunks.slice(i, i + 16))));
 					d.files[f.path] = { mtime: f.stat.mtime, vectors };
-				} catch {
-					/* isolate single-file embedding failure (#113) */
+					succeeded++;
+					consecutiveFails = 0;
+				} catch (e) {
+					const status = (e as { status?: number })?.status;
+					if (status === 0 || status === 401 || status === 403 || status === 404 || status === 429) throw e;
+					if (++consecutiveFails >= 5) throw e;
 				}
 				done++;
 				progress?.(done, todo.length);
@@ -132,8 +146,8 @@ class SemanticIndex {
 					await this.save();
 				}
 			}
-			if (todo.length || files.length !== Object.keys(d.files).length) await this.save();
-			return todo.length;
+			if (succeeded > 0 || files.length !== Object.keys(d.files).length) await this.save();
+			return succeeded;
 		} finally {
 			this.busy = false;
 		}
@@ -391,7 +405,7 @@ export class AiManager {
 		const ep = this.embeddingEndpoint();
 		if (!ep) return lexical.slice(0, k);
 		try {
-			await this.semantic.update(ep, this.index.files());
+			if (!Platform.isMobile) await this.semantic.update(ep, this.index.files());
 			const sem = keep(await this.semantic.search(ep, query, wide, exclude));
 			return mergeHits(lexical, sem, k);
 		} catch (e) {
@@ -446,6 +460,7 @@ export class AiManager {
 		}
 		const links = (app.metadataCache as unknown as { resolvedLinks?: Record<string, Record<string, number>> }).resolvedLinks ?? {};
 		for (const p of Object.keys(links[file.path] ?? {})) {
+			if (p === file.path) continue;
 			const prev = scores.get(p);
 			scores.set(p, { score: (prev?.score ?? 0) + 0.3, reason: prev ? tx('collegata e simile') : tx('collegata') });
 		}
@@ -547,6 +562,9 @@ export class AiManager {
 			}
 			msgs.push({ role: 'assistant', content: r.text, toolCalls: r.toolCalls });
 			for (const call of r.toolCalls) {
+				if (ev.signal?.aborted) {
+					return { text, sources: [...new Set([...sources, ...touched])], aborted: true };
+				}
 				const rawOut = await this.runTool(call, usable, ctx, ev);
 				const capped = rawOut.length > 16_000 ? rawOut.slice(0, 16_000) + tx('\n…(troncato)') : rawOut;
 				const content = toolBudget <= 0 ? tx('(budget contesto strumenti esaurito)') : capped.slice(0, Math.min(capped.length, toolBudget));

@@ -100,6 +100,7 @@ export async function loadCustomPrompts(app: App, folder: string): Promise<AiAct
 export async function expandTemplate(app: App, tpl: string, selection: string, active: TFile | null, exclude: string[] = []): Promise<string> {
 	const cfgDir = (app.vault.configDir || '').replace(/\/+$/, '');
 	const excluded = (p: string) =>
+		/(?:^|\/)\.\.(?:\/|$)/.test(p) ||
 		(!!cfgDir && (p === cfgDir || p.startsWith(cfgDir + '/'))) ||
 		exclude.some((e) => {
 			const x = e.replace(/^\/+|\/+$/g, '').toLowerCase();
@@ -127,9 +128,13 @@ export async function expandTemplate(app: App, tpl: string, selection: string, a
 		}
 		else if (k === 'data' || k === 'date') parts.push(moment().format('YYYY-MM-DD'));
 		else if (k.startsWith('[[')) {
-			const name = k.slice(2, -2).split('|')[0];
+			const name = k.slice(2, -2).split('|')[0].split('#')[0].trim();
 			const f = app.metadataCache.getFirstLinkpathDest(name, active?.path ?? '');
-			parts.push(f && !excluded(f.path) ? tx('<nota titolo="{0}">\n{1}\n</nota>', f.basename, await app.vault.cachedRead(f)) : tx('(nota “{0}” non trovata)', name));
+			parts.push(
+				f && f.extension.toLowerCase() === 'md' && !excluded(f.path)
+					? tx('<nota titolo="{0}">\n{1}\n</nota>', f.basename, (await app.vault.cachedRead(f)).slice(0, 12_000))
+					: tx('(nota “{0}” non trovata)', name),
+			);
 		} else if (k.startsWith('#')) {
 			const tag = k.toLowerCase();
 			const files = app.vault

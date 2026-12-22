@@ -109,6 +109,20 @@ export class Alerts {
 		}
 	}
 
+	/** Clears all active alert timers and notices (called on plugin unload). */
+	clear() {
+		for (const t of this.openTimers.values()) window.clearTimeout(t);
+		this.openTimers.clear();
+		for (const n of this.open.values()) {
+			try {
+				n.hide();
+			} catch {
+				/* already gone */
+			}
+		}
+		this.open.clear();
+	}
+
 	/** OS notification, only when the user is not looking at Obsidian. */
 	private system(msg: string) {
 		if (!this.systemEnabled()) return;

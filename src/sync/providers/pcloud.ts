@@ -39,7 +39,9 @@ export class PCloud implements RemoteAPI {
 		/** api.pcloud.com (US) or eapi.pcloud.com (EU) */
 		private host: string,
 		private folder: string,
-	) {}
+	) {
+		this.folder = folder.trim().replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+	}
 
 	private async call(method: string, params: Record<string, string | number>, body?: { data: ArrayBuffer; name: string }): Promise<Res> {
 		const q = Object.entries(params)

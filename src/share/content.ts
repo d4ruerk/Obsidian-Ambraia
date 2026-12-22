@@ -1,5 +1,7 @@
 import { merge3 } from '../sync/merge';
 
+const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n(?:(?!---|\.\.\.)[\s\S]*?\r?\n)?(---|\.\.\.)[ \t]*(\r?\n|$)/;
+
 /**
  * What leaves the vault when a note is shared: the Markdown text only, without the properties
  * block (it often holds private metadata), Obsidian comments (%% … %%), or embedded files, which
@@ -8,11 +10,11 @@ import { merge3 } from '../sync/merge';
 export function shareableMarkdown(md: string): string {
 	let s = md.replace(/^\uFEFF/, '');
 	// properties (frontmatter)
-	s = s.replace(/^---\r?\n[\s\S]*?\r?\n(---|\.\.\.)[ \t]*(\r?\n|$)/, '');
+	s = s.replace(FRONTMATTER, '');
 	// Protect fenced/inline code before stripping Obsidian comments (M8/#156)
 	const held: string[] = [];
 	const hold = (m: string) => `@@AMBRAIA_CODE_HOLD_${held.push(m) - 1}@@`;
-	s = s.replace(/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\2[ \t]*(?=\n|$)/g, hold);
+	s = s.replace(/(^|\r?\n)(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?\r?\n\2[ \t]*(?=\r?\n|$)/g, hold);
 	s = s.replace(/(`+)[^`\n]*?\1/g, hold);
 	// Obsidian comments, inline and as blocks
 	s = s.replace(/%%[\s\S]*?%%/g, '');
@@ -27,8 +29,6 @@ export function shareableMarkdown(md: string): string {
 	s = s.replace(/@@AMBRAIA_CODE_HOLD_(\d+)@@/g, (_m, i: string) => held[Number(i)]);
 	return s.replace(/\n{4,}/g, '\n\n\n').trim() + '\n';
 }
-
-const FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n(---|\.\.\.)[ \t]*(\r?\n|$)/;
 
 /** Properties block and body of a note (editing profiles change only the body). */
 export function splitFrontmatter(md: string): { fm: string; body: string } {

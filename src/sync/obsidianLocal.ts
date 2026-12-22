@@ -248,8 +248,12 @@ export class ObsidianLocal implements LocalFS {
 		}
 		if (this.isConfigPath(p)) {
 			const st = await this.app.vault.adapter.stat(p);
-			if (st?.type === 'folder') await this.app.vault.adapter.rmdir(p, true);
-			else if (st) await this.app.vault.adapter.remove(p);
+			if (st?.type === 'folder') {
+				const raw = await this.app.vault.adapter.list(p).catch(() => null);
+				if (raw && raw.files.length === 0 && raw.folders.length === 0) {
+					await this.app.vault.adapter.rmdir(p, false);
+				}
+			} else if (st) await this.app.vault.adapter.remove(p);
 		}
 	}
 
@@ -265,7 +269,7 @@ export class ObsidianLocal implements LocalFS {
 	}
 
 	async children(p: string): Promise<string[]> {
-		const f = this.app.vault.getAbstractFileByPath(p);
+		const f = p === '' ? this.app.vault.getRoot() : this.app.vault.getAbstractFileByPath(p);
 		if (f instanceof TFolder) return f.children.map((c) => c.path).filter((c) => !this.isIgnored(c));
 		if (this.isConfigPath(p)) {
 			try {

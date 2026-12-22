@@ -278,7 +278,11 @@ export class CalendarItemModal extends Modal {
 				new Notice(tx('L’orario di fine non può precedere l’orario di inizio.'));
 				return;
 			}
-			const until = this.item.recurrence && this.item.recurrence !== 'none' && this.item.until && this.item.until >= date ? this.item.until : undefined;
+			if (this.item.recurrence && this.item.recurrence !== 'none' && this.item.until && this.item.until < date) {
+				new Notice(tx('La data di fine ripetizione non può precedere la data iniziale.'));
+				return;
+			}
+			const until = this.item.recurrence && this.item.recurrence !== 'none' && this.item.until ? this.item.until : undefined;
 
 			const payload = {
 				title,

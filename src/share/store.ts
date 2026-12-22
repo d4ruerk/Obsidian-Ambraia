@@ -142,8 +142,9 @@ function validRecord(r: unknown): r is ShareRecord {
 		typeof x.url === 'string' &&
 		typeof x.secret === 'string' &&
 		typeof x.skey === 'string' &&
+		unb64u(x.skey)?.length === 32 &&
 		Array.isArray(x.profiles) &&
-		x.profiles.every((p) => p && typeof p.id === 'string' && typeof p.k1 === 'string' && Array.isArray(p.grants))
+		x.profiles.every((p) => p && typeof p.id === 'string' && typeof p.k1 === 'string' && unb64u(p.k1)?.length === 32 && Array.isArray(p.grants))
 	);
 }
 
@@ -295,7 +296,7 @@ export class ShareStore {
 	/** New link: only a secret travels, the note is served by the devices of the vault. */
 	async create(path: string, title: string, opts: { expires: number | null; starts?: number | null; profiles: ProfileInput[] }): Promise<ShareRecord> {
 		const secret = randomBytes(32);
-		const relay = this.host.relayUrl();
+		const relay = this.host.relayUrl().replace(/\/+$/, '');
 		const { log2m, t } = this.host.argon?.() ?? ARGON;
 		const url = buildUrl(this.host.viewerUrl(), encodeLive({ secret, relay, log2m, t }));
 		const now = Date.now();

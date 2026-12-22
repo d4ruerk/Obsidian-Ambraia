@@ -372,6 +372,7 @@ export class SyncManager {
 		return makeRemote(obsidianHttp, c, {
 			folder,
 			localBase: this.localBase,
+			configDir: this.app.vault.configDir,
 			onRotate: (n) => {
 				this.creds = n;
 				this.setSecret(this.sfx(SECRET_CREDS), JSON.stringify(n));
@@ -1024,6 +1025,8 @@ export class SyncManager {
 			} catch (e) {
 				this.t.folder = prevFolder;
 				this.inner = prevInner;
+				if (prevDek) prevDek.fill(0);
+				if (this.t.enabled) this.start();
 				throw e;
 			}
 		}
@@ -1534,6 +1537,12 @@ export class SyncManager {
 	async unload() {
 		this.started = false;
 		if (this.ticker) window.clearInterval(this.ticker);
+		this.ticker = null;
+		if (this.pushTimer) window.clearTimeout(this.pushTimer);
+		this.pushTimer = null;
+		this.dek?.fill(0);
+		this.dek = null;
+		this.memSecrets.clear();
 		await this.saveStateNow();
 	}
 
@@ -2027,20 +2036,30 @@ export class SyncManager {
 	private askMassDelete(e: MassDeleteError) {
 		if (this.pendingMassDelete) return;
 		this.pendingMassDelete = true;
-		new MassDeleteModal(this.app, e, this.label, async (choice) => {
-			this.pendingMassDelete = false;
-			this.started = true;
-			this.ticker = window.setInterval(() => this.tick(), 1000);
-			this.plugin.registerInterval(this.ticker);
-			this.running = true;
-			try {
-				for (const p of e.paths) this.dirty.add(p);
-				await this.cycle(true, choice);
-			} finally {
-				this.running = false;
-				this.emit();
-			}
-		}).open();
+		new MassDeleteModal(
+			this.app,
+			e,
+			this.label,
+			async (choice) => {
+				this.pendingMassDelete = false;
+				if (this.running || this.blocked) return;
+				this.started = true;
+				if (this.ticker) window.clearInterval(this.ticker);
+				this.ticker = window.setInterval(() => this.tick(), 1000);
+				this.plugin.registerInterval(this.ticker);
+				this.running = true;
+				try {
+					for (const p of e.paths) this.dirty.add(p);
+					await this.cycle(true, choice);
+				} finally {
+					this.running = false;
+					this.emit();
+				}
+			},
+			() => {
+				this.pendingMassDelete = false;
+			},
+		).open();
 	}
 
 	private handleReport(r: SyncReport) {
@@ -2170,12 +2189,15 @@ export class SyncManager {
 		const inner = this.getInner();
 		let root = await inner.findRoot();
 		if (!root) root = await inner.createRoot();
+		if (this.t.protected && this.keyfileCache) {
+			const kfData = new TextEncoder().encode(JSON.stringify(this.keyfileCache)).buffer;
+			await inner.upload(KEYFILE_V2, root.id, kfData).catch(() => undefined);
+		}
 		this.state.rootId = root.id;
 		await this.saveStateNow();
 
 		this.setStatus('idle');
 		this.start();
-		void this.syncNow(true);
 		this.emit();
 	}
 
@@ -2210,7 +2232,7 @@ export class SyncManager {
 		if (this.isFolderProvider) this.app.saveLocalStorage(this.sfx(LOCAL_BASE), null);
 		this.quota = null;
 		this.saveHealth();
-		for (const p of [this.statePath, this.legacyStatePath]) {
+		for (const p of [this.statePath, this.legacyStatePath, `${this.statePath}.bak`, `${this.statePath}.tmp`]) {
 			try {
 				if (await this.app.vault.adapter.exists(p)) await this.app.vault.adapter.remove(p);
 			} catch {

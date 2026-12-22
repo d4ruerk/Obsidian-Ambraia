@@ -4,7 +4,7 @@ import type AmbraiaPlugin from '../main';
 import type { ChatMsg } from './client';
 import { splitThinking, stripThinking } from './client';
 import { AiAction, BUILTIN_ACTIONS, expandTemplate, LANGUAGES, loadCustomPrompts, translateAction } from './prompts';
-import { prompt } from '../ui/util';
+import { copyToClipboard, prompt } from '../ui/util';
 import { tx } from '../i18n';
 import { markAiContent } from './marking';
 
@@ -159,6 +159,7 @@ export class AiActionModal extends Modal {
 	private history: ChatMsg[] = [];
 	private result = '';
 	private abort: AbortController | null = null;
+	private closed = false;
 	private outEl!: HTMLElement;
 	private barEl!: HTMLElement;
 	private refineEl!: HTMLTextAreaElement;
@@ -193,12 +194,19 @@ export class AiActionModal extends Modal {
 			}
 		});
 		this.barEl = c.createDiv('ambraia-ai-inline-bar');
-		const first = await expandTemplate(this.app, this.action.prompt, this.target.text, this.file, this.plugin.ai.excludedFolders());
+		const first =
+			this.action.id === 'free'
+				? this.target.text
+					? `${this.action.prompt.replace(/\n\n\{\}$/, '')}\n\n${this.target.text}`
+					: this.action.prompt
+				: await expandTemplate(this.app, this.action.prompt, this.target.text, this.file, this.plugin.ai.excludedFolders());
+		if (this.closed) return;
 		this.history = [{ role: 'user', content: first }];
 		await this.generate();
 	}
 
 	onClose() {
+		this.closed = true;
 		this.abort?.abort();
 		this.md?.unload();
 		this.contentEl.empty();
@@ -206,7 +214,7 @@ export class AiActionModal extends Modal {
 
 	private async refine() {
 		const v = this.refineEl.value.trim();
-		if (!v || this.abort) return;
+		if (!v || this.abort || !this.result.trim()) return;
 		this.refineEl.value = '';
 		this.history.push({ role: 'assistant', content: this.result }, { role: 'user', content: tx('{0}\n\nRispondi di nuovo SOLO con il testo risultante completo.', v) });
 		await this.generate();
@@ -254,15 +262,17 @@ export class AiActionModal extends Modal {
 				},
 				this.action.model ? this.plugin.ai.models().find((m) => m.model === this.action.model || m.id === this.action.model)?.id : undefined,
 			);
+			if (this.closed) return;
 			this.result = stripThinking(r.text || text);
 			this.render(this.result, true);
 		} catch (e) {
+			if (this.closed) return;
 			this.outEl.empty();
 			this.outEl.createDiv({ cls: 'ambraia-ai-error', text: e instanceof Error ? e.message : String(e) });
 			this.result = '';
 		} finally {
 			this.abort = null;
-			this.drawBar(false);
+			if (!this.closed) this.drawBar(false);
 		}
 	}
 
@@ -277,12 +287,12 @@ export class AiActionModal extends Modal {
 
 	private drawBar(busy: boolean) {
 		this.barEl.empty();
-		this.refineEl.disabled = busy;
+		const has = !!this.result.trim();
+		this.refineEl.disabled = busy || !has;
 		if (busy) {
 			this.button(tx('Interrompi'), 'square', () => this.abort?.abort());
 			return;
 		}
-		const has = !!this.result.trim();
 		const done = (ok: boolean) => {
 			if (ok) void markAiContent(this.plugin.app, this.file, this.plugin.settings.aiMarkOutput);
 			if (ok) this.close();
@@ -293,8 +303,7 @@ export class AiActionModal extends Modal {
 		if (has && !ro) this.button(this.target.text ? tx('Inserisci sotto') : tx('Inserisci'), 'between-horizontal-end', () => done(this.target.insertBelow(this.result)), !this.action.replace || !this.target.text);
 		if (has)
 			this.button(tx('Copia'), 'copy', () => {
-				void navigator.clipboard?.writeText(this.result);
-				new Notice(tx('Copiato.'));
+				void copyToClipboard(this.result).then((ok) => new Notice(ok ? tx('Copiato.') : tx('Copia non riuscita.')));
 			});
 		this.button(tx('Riprova'), 'rotate-ccw', () => void this.retry());
 		if (has)

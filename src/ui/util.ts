@@ -122,7 +122,7 @@ export function unwrapLink(v: string): string {
 
 export type CssBackground = { kind: 'css'; value: string } | { kind: 'img'; src: string };
 
-const SAFE_GRADIENT_RE = /^(linear|radial|conic)-gradient\(([^;{}<>\\]|\/\*)*\)$/i;
+const SAFE_GRADIENT_RE = /^(linear|radial|conic)-gradient\([^;{}<>\\]*\)$/i;
 
 /** Resolve a banner/cover frontmatter value into something we can render. */
 export function resolveBanner(app: App, raw: unknown, sourcePath: string): CssBackground | null {
@@ -133,7 +133,7 @@ export function resolveBanner(app: App, raw: unknown, sourcePath: string): CssBa
 	if (!trimmed) return null;
 	const g = /^gradient[:-]?(\d+)$/i.exec(trimmed);
 	if (g) return { kind: 'css', value: GRADIENTS[Number(g[1]) % GRADIENTS.length] };
-	if ((SAFE_GRADIENT_RE.test(trimmed) && !/url\s*\(/i.test(trimmed)) || /^#[0-9a-f]{3,8}$/i.test(trimmed)) {
+	if ((SAFE_GRADIENT_RE.test(trimmed) && !/url\s*\(|\/\*/i.test(trimmed)) || /^#[0-9a-f]{3,8}$/i.test(trimmed)) {
 		return { kind: 'css', value: trimmed };
 	}
 	const s = unwrapLink(v);

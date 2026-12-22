@@ -87,18 +87,24 @@ export async function optimizeImageBuffer(
 export async function rewriteImageLinks(app: App, oldPath: string, newPath: string): Promise<number> {
 	const oldName = oldPath.split('/').pop() ?? oldPath;
 	const newName = newPath.split('/').pop() ?? newPath;
+	const encOldPath = encodeURI(oldPath);
+	const encNewPath = encodeURI(newPath);
+	const encOldName = encodeURI(oldName);
+	const encNewName = encodeURI(newName);
 	let updated = 0;
 	for (const md of app.vault.getMarkdownFiles()) {
 		const cache = app.metadataCache.getFileCache(md);
 		const refs = [...(cache?.embeds ?? []), ...(cache?.links ?? [])];
-		if (!refs.some((r) => r.link === oldPath || r.link === oldName || r.link.endsWith('/' + oldName))) continue;
+		if (!refs.some((r) => r.link === oldPath || r.link === oldName || r.link.endsWith('/' + oldName) || r.link === encOldPath || r.link === encOldName)) continue;
 		await app.vault.process(md, (text) => {
 			let next = text;
 			next = next.split(oldPath).join(newPath);
+			if (encOldPath !== oldPath) next = next.split(encOldPath).join(encNewPath);
 			if (oldName !== oldPath) {
 				next = next.split(`[[${oldName}]]`).join(`[[${newName}]]`);
 				next = next.split(`[[${oldName}|`).join(`[[${newName}|`);
 				next = next.split(`(${oldName})`).join(`(${newName})`);
+				if (encOldName !== oldName) next = next.split(`(${encOldName})`).join(`(${encNewName})`);
 			}
 			if (next !== text) updated++;
 			return next;
@@ -112,10 +118,12 @@ export class ImageOptimizeModal extends Modal {
 	private format: TargetImageFormat;
 	private dryRun = true;
 	private running = false;
+	private cancelled = false;
 
 	constructor(private plugin: AmbraiaPlugin) {
 		super(plugin.app);
-		this.format = (plugin.settings.imageFormat as TargetImageFormat) || 'webp';
+		const raw = (plugin.settings.imageFormat as TargetImageFormat) || 'webp';
+		this.format = raw === 'original' ? 'webp' : raw;
 	}
 
 	onOpen() {
@@ -148,31 +156,40 @@ export class ImageOptimizeModal extends Modal {
 			runBtn.disabled = true;
 			log.empty();
 			try {
-				const files = this.app.vault.getFiles().filter((f) => isImageExt(f.extension) && f.extension.toLowerCase() !== this.format && f.extension.toLowerCase() !== 'svg' && f.extension.toLowerCase() !== 'gif');
+				const target = resolveTargetFormat(this.format);
+				const targetExt = target?.ext ?? this.format;
+				const files = this.app.vault.getFiles().filter((f) => {
+					const ext = f.extension.toLowerCase();
+					return isImageExt(ext) && ext !== targetExt && ext !== 'svg' && ext !== 'gif';
+				});
 				let converted = 0;
 				let saved = 0;
 				for (const f of files) {
+					if (this.cancelled) break;
 					const buf = await this.app.vault.readBinary(f);
+					if (this.cancelled) break;
 					const res = await optimizeImageBuffer(buf, f.extension, this.format);
 					if (!res) continue;
-					converted++;
-					saved += res.savedBytes;
+					const dest = f.path.replace(/\.[^.]+$/, `.${res.ext}`);
 					if (!this.dryRun) {
-						const dest = f.path.replace(/\.[^.]+$/, `.${res.ext}`);
 						if (this.app.vault.getAbstractFileByPath(dest)) continue;
 						await this.app.vault.createBinary(dest, res.data);
 						await rewriteImageLinks(this.app, f.path, dest);
 						await this.app.fileManager.trashFile(f);
 					}
+					converted++;
+					saved += res.savedBytes;
 				}
 				const mb = (saved / (1024 * 1024)).toFixed(2);
-				log.setText(
-					this.dryRun
-						? tx('Simulazione completata: {0} immagini ottimizzabili, risparmio stimato {1} MB.', converted, mb)
-						: tx('Ottimizzazione completata: {0} immagini convertite, {1} MB risparmiati.', converted, mb),
-				);
+				if (!this.cancelled) {
+					log.setText(
+						this.dryRun
+							? tx('Simulazione completata: {0} immagini ottimizzabili, risparmio stimato {1} MB.', converted, mb)
+							: tx('Ottimizzazione completata: {0} immagini convertite, {1} MB risparmiati.', converted, mb),
+					);
+				}
 			} catch (e) {
-				new Notice(tx('Errore ottimizzazione immagini: {0}', e instanceof Error ? e.message : String(e)));
+				if (!this.cancelled) new Notice(tx('Errore ottimizzazione immagini: {0}', e instanceof Error ? e.message : String(e)));
 			} finally {
 				this.running = false;
 				runBtn.disabled = false;
@@ -181,6 +198,7 @@ export class ImageOptimizeModal extends Modal {
 	}
 
 	onClose() {
+		this.cancelled = true;
 		this.contentEl.empty();
 	}
 }
@@ -190,13 +208,37 @@ export async function autoOptimizeFile(plugin: AmbraiaPlugin, file: TFile): Prom
 	if (!isImageExt(file.extension) || file.extension.toLowerCase() === 'svg' || file.extension.toLowerCase() === 'gif') return;
 	if (plugin.sync?.managers.some((m) => plugin.sync.writeGuard.inspect(file.path, m.id).isEcho)) return;
 	const pref = (plugin.settings.imageFormat as TargetImageFormat) || 'webp';
-	if (pref === 'original' || file.extension.toLowerCase() === pref) return;
+	const target = resolveTargetFormat(pref);
+	if (!target || pref === 'original' || file.extension.toLowerCase() === target.ext) return;
 	const buf = await plugin.app.vault.readBinary(file);
 	const res = await optimizeImageBuffer(buf, file.extension, pref);
 	if (!res) return;
 	const dest = file.path.replace(/\.[^.]+$/, `.${res.ext}`);
 	if (plugin.app.vault.getAbstractFileByPath(dest)) return;
 	await plugin.app.vault.createBinary(dest, res.data);
-	await rewriteImageLinks(plugin.app, file.path, dest);
-	await plugin.app.fileManager.trashFile(file);
+	const oldName = file.path.split('/').pop() ?? file.path;
+	const newName = dest.split('/').pop() ?? dest;
+	let activeUpdated = false;
+	const activeView = plugin.app.workspace.activeEditor;
+	const activeEd = activeView?.editor;
+	if (activeEd) {
+		const docText = activeEd.getValue();
+		if (docText.includes(oldName) || docText.includes(file.path)) {
+			const nextDoc = docText
+				.split(file.path).join(dest)
+				.split(`[[${oldName}]]`).join(`[[${newName}]]`)
+				.split(`[[${oldName}|`).join(`[[${newName}|`)
+				.split(`(${oldName})`).join(`(${newName})`);
+			if (nextDoc !== docText) {
+				activeEd.setValue(nextDoc);
+				activeUpdated = true;
+			}
+		}
+	}
+	const cacheUpdated = await rewriteImageLinks(plugin.app, file.path, dest);
+	// Avoid trashing if an active note still references the old file and wasn't updated
+	const stillReferenced = activeEd?.getValue().includes(oldName) && !activeUpdated && cacheUpdated === 0;
+	if (!stillReferenced) {
+		await plugin.app.fileManager.trashFile(file);
+	}
 }

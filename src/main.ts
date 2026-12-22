@@ -25,6 +25,7 @@ import { CalendarIndex, createPeriodic, dailyConfig, DatedTask, findPeriodic, we
 import { CalendarStore } from './calendar/store';
 import { CALENDAR_VIEW, CalendarView } from './calendar/view';
 import { moment, Moment } from './ui/util';
+import { AmbraiaChrome } from './ui/chrome';
 import { DbHost, DbRenderer } from './db/view';
 import { DbConfig, normalizeConfig, serializeConfig } from './db/model';
 import { ImageClickTools } from './editor/imageTools';
@@ -169,6 +170,7 @@ export default class AmbraiaPlugin extends Plugin {
 	headers!: PageHeaders;
 	explorer!: ExplorerDecorator;
 	navButtons!: NavButtons;
+	chrome!: AmbraiaChrome;
 	private readingBar!: ReadingSelectionBar;
 	private imageTools!: ImageClickTools;
 	canvas!: CanvasTools;
@@ -261,6 +263,8 @@ export default class AmbraiaPlugin extends Plugin {
 		this.imageTools.load();
 		this.canvas = new CanvasTools(this);
 		this.canvas.load();
+		this.chrome = new AmbraiaChrome(this);
+		this.chrome.load();
 
 		// ----- Databases
 		this.registerMarkdownCodeBlockProcessor(DB_LANG, (src, el, ctx) => this.renderDbBlock(src, el, ctx));
@@ -368,6 +372,7 @@ export default class AmbraiaPlugin extends Plugin {
 		this.headers?.unload();
 		this.explorer?.unload();
 		this.canvas?.unload();
+		this.chrome?.unload();
 		this.readingBar?.unload();
 		this.imageTools?.unload();
 		this.ribbon?.unload();
@@ -459,6 +464,11 @@ export default class AmbraiaPlugin extends Plugin {
 		// 1.0.1: the default "Today's note" button of the file explorer is gone
 		if (Array.isArray(this.settings.navCustom)) this.settings.navCustom = this.settings.navCustom.filter((c) => !(c.id === 'today' && c.command === 'ambraia:daily-today'));
 		else this.settings.navCustom = [];
+		// Align legacy 'jxl' format preference with supported optimizer dropdown values
+		if ((this.settings.imageFormat as string) === 'jxl') {
+			this.settings.imageFormat = 'webp';
+			migrated = true;
+		}
 		if (this.migrateSyncTargets(data)) migrated = true;
 		if (persist && (restored || migrated || (secretMigrationOk && ((data as Record<string, unknown>).aiKeysFallback || legacyCreds)))) await this.saveSettings();
 		if (persist) await dropBackup(this.app);
@@ -518,6 +528,7 @@ export default class AmbraiaPlugin extends Plugin {
 		this.settings = Object.assign(cur, fresh, { syncTargets: keepTargets });
 		if (this.settings.language !== lang) setLanguage(this.settings.language);
 		this.applyBodyClasses();
+		this.ribbon?.refresh();
 		this.refreshDecorations();
 		this.sync.settingsChanged();
 	}
@@ -549,6 +560,7 @@ export default class AmbraiaPlugin extends Plugin {
 		setLanguage(this.settings.language);
 		await this.saveSettings();
 		this.applyLinkUpdates();
+		this.ribbon?.refresh();
 		this.refreshAiViews?.();
 		this.refreshDecorations();
 		this.sync.settingsChanged();
@@ -643,12 +655,14 @@ export default class AmbraiaPlugin extends Plugin {
 		this.sync?.renderStatus();
 		if (isRtl()) b.addClass('ambraia-rtl');
 		b.setCssProps({ '--ambraia-banner-height': `${s.bannerHeight}px` });
+		this.chrome?.refresh();
 	}
 
 	/** Re-render icons/headers everywhere (after an icon or setting changes). */
 	refreshDecorations() {
 		this.headers?.refreshAll();
 		this.explorer?.schedule();
+		this.chrome?.refresh();
 		this.app.workspace.updateOptions();
 		this.refreshCalendars();
 	}
@@ -855,8 +869,8 @@ export default class AmbraiaPlugin extends Plugin {
 	}
 
 	async createSamplePrompt() {
-		const folder = this.settings.aiPromptsFolder || 'Ambraia/Prompt';
-		if (!this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder).catch(() => undefined);
+		const folder = normalizePath(this.settings.aiPromptsFolder || 'Ambraia/Prompt');
+		await ensureFolderFor(this.app, folder + '/x.md');
 		const f = await this.app.vault.create(availablePath(this.app, folder, tx('Nuovo prompt'), 'md'), SAMPLE_PROMPT);
 		await this.openFile(f, 'tab');
 	}

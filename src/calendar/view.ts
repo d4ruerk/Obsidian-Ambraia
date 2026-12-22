@@ -11,8 +11,10 @@ import {
 	findPeriodic,
 	isoDay,
 	monthGrid,
+	parseTasks,
 	rescheduleTaskLine,
 	resolveWeekStart,
+	toDay,
 	toggleTaskLine,
 	weeklyConfig,
 } from './dates';
@@ -74,9 +76,11 @@ export class CalendarView extends ItemView {
 		const c = this.contentEl;
 		c.empty();
 		c.addClass('ambraia-calendar');
-		// the header uses the same columns as the days: ‹ over the first day, month and year in the
+		const card = c.createDiv('ambraia-calv-card');
+		card.createDiv({ cls: 'ambraia-calv-heading', text: tx('Calendario') });
+		// the header uses the same columns as the days: ‹ over the first day, date pill in the
 		// middle, › over the last day (and an empty cell over the week numbers, when shown)
-		const head = (this.headEl = c.createDiv('ambraia-calv-head'));
+		const head = (this.headEl = card.createDiv('ambraia-calv-head'));
 		head.createDiv('ambraia-calv-head-wk');
 		const btn = (icon: string, label: string, fn: () => void, cls: string) => {
 			const b = head.createEl('button', { cls: `ambraia-calv-btn clickable-icon ${cls}`, attr: { 'aria-label': label } });
@@ -88,12 +92,12 @@ export class CalendarView extends ItemView {
 		this.titleBox = head.createDiv('ambraia-calv-title');
 		btn('chevron-right', tx('Mese successivo'), () => this.shift(1), 'ambraia-calv-next');
 
-		this.tipsEl = c.createDiv('ambraia-calv-tips');
+		this.tipsEl = card.createDiv('ambraia-calv-tips');
 		this.toggleTips(false);
 
-		this.gridEl = c.createDiv({ cls: 'ambraia-calv-grid', attr: { tabindex: '0', role: 'grid', 'aria-label': tx('Calendario') } });
+		this.gridEl = card.createDiv({ cls: 'ambraia-calv-grid', attr: { tabindex: '0', role: 'grid', 'aria-label': tx('Calendario') } });
 		this.gridEl.addEventListener('keydown', (e) => this.onKey(e));
-		this.agendaEl = c.createDiv('ambraia-calv-agenda');
+		this.agendaEl = c.createDiv('ambraia-calv-agenda ambraia-calv-agenda-card');
 
 		const q = (f?: unknown) => {
 			if (f instanceof TFile) this.index.invalidate(f.path);
@@ -101,7 +105,12 @@ export class CalendarView extends ItemView {
 		};
 		this.registerEvent(this.app.vault.on('create', q));
 		this.registerEvent(this.app.vault.on('delete', q));
-		this.registerEvent(this.app.vault.on('rename', q));
+		this.registerEvent(
+			this.app.vault.on('rename', (f, oldPath) => {
+				if (oldPath) this.index.invalidate(oldPath);
+				q(f);
+			}),
+		);
 		this.registerEvent(this.app.metadataCache.on('changed', q));
 		this.registerEvent(this.app.workspace.on('file-open', () => this.markActive()));
 		// changes made while the panel was hidden are drawn as soon as it is visible again
@@ -170,6 +179,7 @@ export class CalendarView extends ItemView {
 		}
 		this.gridEl.querySelectorAll('.is-selected').forEach((el) => el.removeClass('is-selected'));
 		this.gridEl.querySelector(`[data-date="${day}"]`)?.addClass('is-selected');
+		this.renderTitle();
 		this.renderAgenda();
 	}
 
@@ -242,14 +252,20 @@ export class CalendarView extends ItemView {
 		this.renderAgenda();
 	}
 
-	/** "November 2026" as one button: it opens the month / year picker. */
+	/** Selected date pill ("22 Dicembre 2026") or month/year when browsing another month. */
 	private renderTitle() {
 		const t = this.titleBox;
 		t.empty();
 		const b = t.createEl('button', { cls: 'ambraia-calv-month', attr: { 'aria-label': tx('Scegli mese e anno') } });
-		b.createSpan({ cls: 'ambraia-calv-month-name', text: this.cursor.format('MMMM') });
-		b.createSpan({ cls: 'ambraia-calv-year', text: this.cursor.format('YYYY') });
-		setIcon(b.createSpan('ambraia-calv-month-caret'), 'chevron-down');
+		const selM = moment(this.selected, 'YYYY-MM-DD');
+		if (selM.isValid() && selM.isSame(this.cursor, 'month')) {
+			b.createSpan({ cls: 'ambraia-calv-day-num', text: selM.format('D') });
+			b.createSpan({ cls: 'ambraia-calv-month-name', text: selM.format('MMMM') });
+			b.createSpan({ cls: 'ambraia-calv-year', text: selM.format('YYYY') });
+		} else {
+			b.createSpan({ cls: 'ambraia-calv-month-name', text: this.cursor.format('MMMM') });
+			b.createSpan({ cls: 'ambraia-calv-year', text: this.cursor.format('YYYY') });
+		}
 		b.onclick = () => this.pickMonth(b);
 	}
 
@@ -268,13 +284,14 @@ export class CalendarView extends ItemView {
 
 	private weekNumber(g: HTMLElement, week: Moment[], weekStart: number) {
 		const s = this.plugin.settings;
-		const wk = g.createDiv({ cls: 'ambraia-calv-wk', text: String(week[weekStart === 1 ? 0 : 1].week()) });
+		const ref = week[weekStart === 1 ? 0 : 1];
+		const wk = g.createDiv({ cls: 'ambraia-calv-wk', text: String(ref.week()) });
 		if (!s.weeklyNotes) return;
-		const wf = findPeriodic(this.app, weeklyConfig(s), week[0]);
+		const wf = findPeriodic(this.app, weeklyConfig(s), ref);
 		if (wf) wk.addClass('has-note');
 		wk.addClass('is-clickable');
 		wk.setAttr('aria-label', wf ? tx('Apri la nota della settimana') : tx('Crea la nota della settimana'));
-		wk.onclick = (e) => this.plugin.openPeriodic('week', week[0], Keymap.isModEvent(e) ? 'tab' : false);
+		wk.onclick = (e) => this.plugin.openPeriodic('week', ref, Keymap.isModEvent(e) ? 'tab' : false);
 	}
 
 	private dayCell(g: HTMLElement, d: Moment, other: boolean) {
@@ -385,27 +402,37 @@ export class CalendarView extends ItemView {
 				const nl = data.includes('\r\n') ? '\r\n' : '\n';
 				const lines = data.split(/\r?\n/);
 				const cur = lines[d.task.line];
-				const next = cur !== undefined && cur.includes(d.task.text.slice(0, 20)) ? rescheduleTaskLine(cur, key) : null;
+				const parsed = cur !== undefined ? parseTasks(cur)[0] : undefined;
+				const match = cur !== undefined && (parsed ? parsed.text === d.task.text : cur.includes(d.task.text.slice(0, 20)));
+				const next = match ? rescheduleTaskLine(cur, key) : null;
 				if (next === null) return data;
 				ok = true;
 				lines[d.task.line] = next;
 				return lines.join(nl);
 			});
-			if (!ok) new Notice(tx('L’attività è cambiata nel frattempo: aprila per modificarla.'));
 			this.index.invalidate(d.task.file.path);
+			if (!ok) {
+				new Notice(tx('L’attività è cambiata nel frattempo: aprila per modificarla.'));
+				return;
+			}
 		} else {
 			if (d.from === key) return;
+			let updated = false;
 			const fields = this.index.dateFields().map((f) => f.toLowerCase());
 			await this.app.fileManager.processFrontMatter(d.file, (fm: Record<string, unknown>) => {
 				for (const k of Object.keys(fm)) {
 					if (!fields.includes(k.toLowerCase())) continue;
 					const val = fm[k];
-					if (typeof val === 'string' && val.startsWith(d.from)) fm[k] = key + val.slice(10);
-					else if (Array.isArray(val) && typeof val[0] === 'string' && val[0].startsWith(d.from)) {
-						val[0] = key + val[0].slice(10);
+					if (typeof val === 'string' && toDay(val) === d.from) {
+						fm[k] = val.startsWith(d.from) ? key + val.slice(10) : key;
+						updated = true;
+					} else if (Array.isArray(val) && typeof val[0] === 'string' && toDay(val[0]) === d.from) {
+						val[0] = val[0].startsWith(d.from) ? key + val[0].slice(10) : key;
+						updated = true;
 					}
 				}
 			});
+			if (!updated) return;
 		}
 		new Notice(tx('Spostato a {0}', moment(key, 'YYYY-MM-DD').format(tx('dddd D MMMM'))));
 		this.selected = key;
@@ -482,9 +509,10 @@ export class CalendarView extends ItemView {
 
 	/** Month / year picker: a grid of months; the year in its header opens a grid of years. */
 	private pickMonth(anchor: HTMLElement) {
-		const old = this.contentEl.querySelector('.ambraia-calv-pop');
-		old?.remove();
-		if (old) return; // second click on the title closes the picker
+		if (this.closePop) {
+			this.closePop();
+			return;
+		}
 		const pop = (this.titleBox ?? this.contentEl).createDiv('ambraia-calv-pop');
 		let year = this.cursor.year();
 		let years = false;
@@ -495,7 +523,6 @@ export class CalendarView extends ItemView {
 			activeDocument.removeEventListener('keydown', esc, true);
 			if (this.closePop === close) this.closePop = null;
 		};
-		this.closePop?.();
 		this.closePop = close;
 		const outside = (e: MouseEvent | PointerEvent) => {
 			if (!pop.contains(e.target as Node) && !anchor.contains(e.target as Node)) close();
@@ -657,10 +684,47 @@ export class CalendarView extends ItemView {
 		const s = this.plugin.settings;
 		const calData = this.plugin.calendarStore?.getItemsForDate(key) ?? { events: [], reminders: [] };
 
+		const start = m.clone().startOf('day').valueOf();
+		const end = m.clone().endOf('day').valueOf();
+		const touched = this.app.vault
+			.getMarkdownFiles()
+			.filter((f) => (f.stat.mtime >= start && f.stat.mtime <= end) || (f.stat.ctime >= start && f.stat.ctime <= end))
+			.filter((f) => f !== info.daily)
+			.sort((x, y) => y.stat.mtime - x.stat.mtime);
+
+		const isCompactEmpty =
+			!calData.events.length &&
+			!calData.reminders.length &&
+			!info.tasks.length &&
+			!info.pages.length &&
+			!(key === today && this.overdue.length) &&
+			!info.daily &&
+			!touched.length;
+
+		a.toggleClass('is-empty', isCompactEmpty);
+		if (isCompactEmpty) {
+			const row = a.createDiv({ cls: 'ambraia-calv-empty-row' });
+			const left = row.createDiv({ cls: 'ambraia-calv-empty-row-left' });
+			setIcon(left.createSpan('ambraia-calv-empty-icon'), 'calendar');
+			left.createSpan({ cls: 'ambraia-calv-empty-text', text: tx('Nessun Impegno') });
+			const addBtn = row.createEl('button', {
+				cls: 'clickable-icon ambraia-calv-add-btn',
+				attr: { 'aria-label': tx('Nuovo impegno') },
+			});
+			setIcon(addBtn, 'plus');
+			const openNew = () => new CalendarItemModal(this.plugin, key, undefined, () => this.schedule(10)).open();
+			addBtn.onclick = (e) => {
+				e.stopPropagation();
+				openNew();
+			};
+			row.onclick = openNew;
+			return;
+		}
+
 		const head = a.createDiv('ambraia-calv-agenda-head');
 		head.createDiv({ cls: 'ambraia-calv-agenda-title', text: m.format(tx('dddd D MMMM')) });
 		const rel = m.clone().startOf('day').diff(moment().startOf('day'), 'days');
-		const relText = rel === 0 ? tx('Oggi') : rel === 1 ? tx('Domani') : rel === -1 ? tx('Ieri') : m.fromNow();
+		const relText = rel === 0 ? tx('Oggi') : rel === 1 ? tx('Domani') : rel === -1 ? tx('Ieri') : m.from(moment().startOf('day'));
 		const headRight = head.createDiv('ambraia-calv-agenda-head-right');
 		if (relText) headRight.createDiv({ cls: `ambraia-calv-agenda-rel${rel === 0 ? ' is-today' : ''}`, text: relText });
 		const addBtn = headRight.createEl('button', {
@@ -813,13 +877,6 @@ export class CalendarView extends ItemView {
 		}
 
 		// edited that day (collapsed by default)
-		const start = m.clone().startOf('day').valueOf();
-		const end = m.clone().endOf('day').valueOf();
-		const touched = this.app.vault
-			.getMarkdownFiles()
-			.filter((f) => (f.stat.mtime >= start && f.stat.mtime <= end) || (f.stat.ctime >= start && f.stat.ctime <= end))
-			.filter((f) => f !== info.daily)
-			.sort((x, y) => y.stat.mtime - x.stat.mtime);
 		if (touched.length) {
 			const det = a.createEl('details', { cls: 'ambraia-calv-touched' });
 			det.createEl('summary', { text: tx('Create o modificate quel giorno ({0})', touched.length) });
@@ -838,7 +895,9 @@ export class CalendarView extends ItemView {
 			const nl = data.includes('\r\n') ? '\r\n' : '\n';
 			const lines = data.split(/\r?\n/);
 			const cur = lines[line];
-			if (cur === undefined || !cur.includes(text.slice(0, 20))) return data;
+			const parsed = cur !== undefined ? parseTasks(cur)[0] : undefined;
+			const match = cur !== undefined && (parsed ? parsed.text === text : cur.includes(text.slice(0, 20)));
+			if (!match) return data;
 			const next = toggleTaskLine(cur);
 			if (next === null) return data;
 			ok = true;

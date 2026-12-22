@@ -253,7 +253,7 @@ export function openaiBody(ep: Endpoint, msgs: ChatMsg[], o: ChatOptions, stream
 	const reasoning = isReasoningModel(ep.model);
 	if (o.temperature !== undefined && !reasoning) body.temperature = o.temperature;
 	if (o.maxTokens) {
-		if (ep.provider === 'openai' || reasoning) body.max_completion_tokens = o.maxTokens;
+		if (ep.provider === 'openai' || /^o[134](?:[-.]|$)/i.test(ep.model)) body.max_completion_tokens = o.maxTokens;
 		else body.max_tokens = o.maxTokens;
 	}
 	if (o.tools?.length) body.tools = o.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
@@ -313,6 +313,8 @@ export class ResponseAccumulator {
 	finish = '';
 	private reasoning = false;
 	private tools = new Map<number, ToolCall>();
+	private wireToSlot = new Map<number, number>();
+	private syntheticIds = new Set<string>();
 	constructor(
 		private kind: ApiKind,
 		private onToken?: (t: string) => void,
@@ -369,17 +371,26 @@ export class ResponseAccumulator {
 			this.emit(d.content);
 		}
 		for (const tc of d.tool_calls ?? []) {
-			const idx = typeof tc.index === 'number' ? tc.index : this.tools.size;
-			let t = this.tools.get(idx);
-			if (t && tc.id && t.id && t.id !== tc.id && !t.id.startsWith('call_')) {
-				const nextIdx = Math.max(idx + 1, this.tools.size);
+			const wireIdx = typeof tc.index === 'number' ? tc.index : this.tools.size;
+			let slot = this.wireToSlot.get(wireIdx) ?? wireIdx;
+			let t = this.tools.get(slot);
+			if (t && tc.id && t.id && t.id !== tc.id && !this.syntheticIds.has(t.id)) {
+				slot = this.tools.size;
+				while (this.tools.has(slot)) slot++;
 				t = { id: tc.id, name: '', args: '' };
-				this.tools.set(nextIdx, t);
+				this.tools.set(slot, t);
+				this.wireToSlot.set(wireIdx, slot);
 			} else if (!t) {
-				t = { id: tc.id || `call_${idx}_${Date.now().toString(36)}`, name: '', args: '' };
-				this.tools.set(idx, t);
+				const id = tc.id || `syn_${slot}_${Date.now().toString(36)}`;
+				if (!tc.id) this.syntheticIds.add(id);
+				t = { id, name: '', args: '' };
+				this.tools.set(slot, t);
+				this.wireToSlot.set(wireIdx, slot);
 			}
-			if (tc.id) t.id = tc.id;
+			if (tc.id) {
+				this.syntheticIds.delete(t.id);
+				t.id = tc.id;
+			}
 			if (tc.function?.name) t.name += tc.function.name;
 			const a = tc.function?.arguments;
 			if (typeof a === 'string') t.args += a;
@@ -432,9 +443,14 @@ export class SseParser {
 		this.buf = '';
 	}
 	private line(line: string) {
-		if (!line.startsWith('data:')) return;
-		const data = line.slice(5).trim();
-		if (data && data !== '[DONE]') this.onData(data);
+		const trimmed = line.trim();
+		if (!trimmed) return;
+		if (trimmed.startsWith('data:')) {
+			const data = trimmed.slice(5).trim();
+			if (data && data !== '[DONE]') this.onData(data);
+		} else if (trimmed.startsWith('{')) {
+			this.onData(trimmed);
+		}
 	}
 }
 
@@ -448,28 +464,41 @@ async function chatOnce(t: Transport, ep: Endpoint, msgs: ChatMsg[], o: ChatOpti
 	const acc = new ResponseAccumulator(ep.kind, o.onToken);
 	const canStream = !o.noStream && !!t.fetch && !noStreamHosts.has(host);
 
+	let failedStream = false;
 	if (canStream) {
 		let res: Response | null = null;
 		try {
 			res = await t.fetch!(full, { method: 'POST', headers: headers(ep), body: JSON.stringify(build(true)), signal: o.signal });
 		} catch (e) {
 			if (isAbort(e) || o.signal?.aborted) throw new AiError(tx('Interrotto'), -1);
-			// CORS or mixed content: remember and fall back to requestUrl (no streaming)
-			noStreamHosts.add(host);
+			// Mark host non-streaming only after requestUrl fallback succeeds
+			failedStream = true;
 		}
 		if (res) {
 			if (!res.ok) throw friendlyError(ep, res.status, await res.text().catch(() => ''));
 			const ct = res.headers.get('content-type') ?? '';
 			if (!res.body || !/event-stream|ndjson|text\/plain/.test(ct)) {
-				const txt = await res.text();
+				const txt = await res.text().catch((e) => {
+					if (isAbort(e) || o.signal?.aborted) throw new AiError(tx('Interrotto'), -1);
+					throw networkError(ep, e);
+				});
 				try {
 					acc.full(parseJson<WireEvent>(txt));
 				} catch (e) {
 					if (e instanceof AiError) throw e;
 					// some servers stream without the right content-type
-					const p = new SseParser((d) => acc.event(parseJson<WireEvent>(d)));
+					let parsedEvents = 0;
+					const p = new SseParser((d) => {
+						try {
+							acc.event(parseJson<WireEvent>(d));
+							parsedEvents++;
+						} catch {
+							/* ignore non-JSON line */
+						}
+					});
 					p.push(txt);
 					p.end();
+					if (parsedEvents === 0) throw new AiError(tx('Risposta non valida dal server: ') + txt.slice(0, 200), res.status);
 				}
 				return acc.result();
 			}
@@ -484,10 +513,14 @@ async function chatOnce(t: Transport, ep: Endpoint, msgs: ChatMsg[], o: ChatOpti
 				}
 				acc.event(j);
 			});
+			let streamEnded = false;
 			try {
 				for (;;) {
 					const { done, value } = await reader.read();
-					if (done) break;
+					if (done) {
+						streamEnded = true;
+						break;
+					}
 					p.push(dec.decode(value, { stream: true }));
 				}
 				const tail = dec.decode();
@@ -500,6 +533,7 @@ async function chatOnce(t: Transport, ep: Endpoint, msgs: ChatMsg[], o: ChatOpti
 				}
 				throw e instanceof AiError ? e : networkError(ep, e);
 			} finally {
+				if (!streamEnded) void reader.cancel?.().catch(() => undefined);
 				reader.releaseLock?.();
 			}
 			return acc.result();
@@ -512,6 +546,7 @@ async function chatOnce(t: Transport, ep: Endpoint, msgs: ChatMsg[], o: ChatOpti
 	} catch (e) {
 		throw networkError(ep, e);
 	}
+	if (failedStream) noStreamHosts.add(host);
 	if (o.signal?.aborted) throw new AiError(tx('Interrotto'), -1);
 	if (r.status >= 400) throw friendlyError(ep, r.status, r.text);
 	let j: WireEvent;
@@ -538,13 +573,13 @@ export async function chat(t: Transport, ep: Endpoint, msgs: ChatMsg[], o: ChatO
 		...(known?.noTemp ? { temperature: undefined } : {}),
 		...(known?.noMaxTokens ? { maxTokens: undefined } : {}),
 	};
-	let toolsDropped = false;
+	let toolsDropped = !!(o.tools?.length && known?.noTools);
 	for (let attempt = 0; attempt < 4; attempt++) {
 		try {
 			const r = await chatOnce(t, ep, msgs, opts);
 			return { ...r, toolsDropped };
 		} catch (e) {
-			if (!(e instanceof AiError) || e.status !== 400) throw e;
+			if (!(e instanceof AiError) || (e.status !== 400 && e.status !== 422)) throw e;
 			const d = e.detail.toLowerCase();
 			if (
 				opts.tools?.length &&

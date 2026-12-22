@@ -1,5 +1,5 @@
 import { decodeLive, fragmentOf, liveK1, liveKeys, makeRequest, openResponse, ShareError, SharedNote, LiveEdit, LiveKeys } from './format';
-import { Relay, RelayHttp, RelayMessage } from './relay';
+import { Relay, RelayError, RelayHttp, RelayMessage } from './relay';
 
 /** Opens a shared link and sends changes, the same way in the viewer page and inside Obsidian. */
 
@@ -43,22 +43,28 @@ function ask(c: Ctx, opts: { session?: string; edit?: LiveEdit }, timeoutMs: num
 			fn();
 		};
 		const onMessage = (m: RelayMessage) => {
-			void c.relay.body(m).then((body) => {
-				if (!body || done) return;
-				try {
-					const r = openResponse(c.keys, c.k1, req.nonce, body);
-					finish(() => resolve(r));
-				} catch (e) {
-					// a refusal from a device is final; anything unreadable is ignored
-					if (e instanceof ShareError && e.code !== 'corrupt') finish(() => reject(e));
-				}
-			});
+			void c.relay
+				.body(m)
+				.then((body) => {
+					if (!body || done) return;
+					try {
+						const r = openResponse(c.keys, c.k1, req.nonce, body);
+						finish(() => resolve(r));
+					} catch (e) {
+						// a refusal from a device is final; anything unreadable is ignored
+						if (e instanceof ShareError && e.code !== 'corrupt') finish(() => reject(e));
+					}
+				})
+				.catch(() => undefined);
 		};
 		// listen first, then ask: an answer can never arrive before the subscription
 		const since = String(Math.floor(Date.now() / 1000) - 5);
 		const sub = c.relay.subscribe([req.replyTopic], onMessage, { since, socket: c.o.socket, pollMs: c.o.pollMs ?? 5000 });
 		const timer = window.setTimeout(() => finish(() => reject(new ShareError('offline'))), timeoutMs);
-		c.relay.publish(c.keys.topic, req.body).catch(() => finish(() => reject(new ShareError('offline'))));
+		c.relay.publish(c.keys.topic, req.body).catch((e) => {
+			if (e instanceof RelayError && e.status === 413) finish(() => reject(new ShareError('too-large')));
+			else finish(() => reject(new ShareError('offline')));
+		});
 	});
 }
 

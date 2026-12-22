@@ -180,6 +180,10 @@ export class MentionSuggest extends EditorSuggest<Item> {
 			if (!f) return;
 			text = this.plugin.linkTo(f, src);
 		}
+		const active = this.plugin.app.workspace.getActiveFile();
+		if (file && active && active.path !== file.path) return;
+		const curRange = typeof editor.getRange === 'function' ? editor.getRange(start, end) : '';
+		if (curRange && !curRange.startsWith('@')) return;
 		editor.replaceRange(text + ' ', start, end);
 		editor.setCursor({ line: start.line, ch: start.ch + text.length + 1 });
 	}

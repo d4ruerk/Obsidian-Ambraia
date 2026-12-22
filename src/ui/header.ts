@@ -238,12 +238,15 @@ export class PageHeaders {
 		b.addEventListener('pointerdown', down);
 		b.addEventListener('pointermove', move);
 		b.addEventListener('pointerup', up);
+		b.addEventListener('pointercancel', up);
 		const finish = async (save: boolean) => {
 			b.removeEventListener('pointerdown', down);
 			b.removeEventListener('pointermove', move);
 			b.removeEventListener('pointerup', up);
+			b.removeEventListener('pointercancel', up);
 			hint.remove();
 			h.removeClass('is-repositioning');
+			b.removeClass('is-repositioning');
 			if (save) {
 				await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 					delete fm['banner-y'];

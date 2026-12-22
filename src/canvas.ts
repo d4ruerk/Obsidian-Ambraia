@@ -89,7 +89,10 @@ export class CanvasTools {
 		window.clearTimeout(this.observeTimer);
 		this.observer?.disconnect();
 		this.observer = null;
-		activeDocument.querySelectorAll('.ambraia-canvas-tools, .ambraia-canvas-icon').forEach((e) => e.remove());
+		this.observedEls = new WeakSet<HTMLElement>();
+		const docs = new Set<Document>([activeDocument, document]);
+		for (const v of this.views()) if (v.containerEl?.ownerDocument) docs.add(v.containerEl.ownerDocument);
+		for (const d of docs) d.querySelectorAll('.ambraia-canvas-tools, .ambraia-canvas-icon').forEach((e) => e.remove());
 	}
 
 	private views(): (ItemView & { canvas?: Canvas })[] {
@@ -155,22 +158,28 @@ export class CanvasTools {
 	}
 
 	/** Re-decorates when the canvas adds nodes (cheap: only while a canvas is open). */
+	private observedEls = new WeakSet<HTMLElement>();
 	private watch() {
-		if (this.observer) return;
-		this.observer = new MutationObserver(() => {
-			window.clearTimeout(this.observeTimer);
-			this.observeTimer = window.setTimeout(() => {
-				if (!this.views().length) {
-					this.observer?.disconnect();
-					this.observer = null;
-					return;
-				}
-				for (const v of this.views()) for (const n of v.canvas?.nodes?.values() ?? []) this.decorateNode(n);
-			}, 300);
-		});
+		if (!this.observer) {
+			this.observer = new MutationObserver(() => {
+				window.clearTimeout(this.observeTimer);
+				this.observeTimer = window.setTimeout(() => {
+					if (!this.views().length) {
+						this.observer?.disconnect();
+						this.observer = null;
+						this.observedEls = new WeakSet<HTMLElement>();
+						return;
+					}
+					for (const v of this.views()) for (const n of v.canvas?.nodes?.values() ?? []) this.decorateNode(n);
+				}, 300);
+			});
+		}
 		for (const v of this.views()) {
-			const el = v.containerEl.querySelector('.canvas-wrapper') ?? v.containerEl;
-			this.observer.observe(el, { childList: true, subtree: true });
+			const el = v.containerEl.querySelector<HTMLElement>('.canvas-wrapper') ?? v.containerEl;
+			if (!this.observedEls.has(el)) {
+				this.observedEls.add(el);
+				this.observer.observe(el, { childList: true, subtree: true });
+			}
 		}
 	}
 

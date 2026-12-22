@@ -309,9 +309,15 @@ export class DeviceRegistry {
 		for (const f of files) {
 			const o = await readJson<{ k?: string }>(this.remote, f);
 			if (o?.k) {
-				const k = unb64(o.k);
-				this.keys.setCircleKey(k);
-				return k;
+				try {
+					const k = unb64(o.k);
+					if (k.length === 32) {
+						this.keys.setCircleKey(k);
+						return k;
+					}
+				} catch {
+					/* corrupt legacy key */
+				}
 			}
 		}
 		return null;
@@ -421,6 +427,7 @@ export class DeviceRegistry {
 				if (c.from.id !== c.target && (trust.revoked[c.target] ?? 0) < c.at) {
 					delete trust.revoked[c.target];
 					trust.restored[c.target] = c.at;
+					trust.members[c.target] = trust.members[c.target] ?? c.at;
 				}
 			} else if ((trust.restored[c.target] ?? 0) < c.at && c.target !== me) {
 				trust.revoked[c.target] = Math.max(trust.revoked[c.target] ?? 0, c.at);

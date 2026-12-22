@@ -65,11 +65,14 @@ export class FileBaseStore implements BaseStore {
 		const p = this.path(md5, !!packed);
 		if (!(await a.exists(p))) {
 			if (!(await a.exists(this.dir))) {
-				const parent = this.dir.slice(0, this.dir.lastIndexOf('/'));
-				if (parent && !(await a.exists(parent))) await a.mkdir(parent);
-				await a.mkdir(this.dir);
+				const parts = this.dir.split('/').filter(Boolean);
+				let cur = '';
+				for (const part of parts) {
+					cur = cur ? `${cur}/${part}` : part;
+					if (!(await a.exists(cur))) await a.mkdir(cur).catch(() => undefined);
+				}
 			}
-			const tmp = `${p}.tmp`;
+			const tmp = `${p}.${Math.random().toString(36).slice(2)}.tmp`;
 			if (packed) await a.writeBinary(tmp, packed);
 			else await a.write(tmp, text);
 			try {

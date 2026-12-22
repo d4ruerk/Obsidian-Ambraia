@@ -20,6 +20,7 @@ export class AiSetupModal extends Modal {
 	private chosen = '';
 	private embedding = '';
 	private filter = '';
+	private stepGen = 0;
 
 	constructor(
 		private plugin: AmbraiaPlugin,
@@ -37,6 +38,7 @@ export class AiSetupModal extends Modal {
 	}
 
 	onClose() {
+		this.stepGen++;
 		this.contentEl.empty();
 	}
 
@@ -52,6 +54,7 @@ export class AiSetupModal extends Modal {
 	}
 
 	private header(step: number, title: string) {
+		this.stepGen++;
 		this.titleEl.setText(tx('Configura Ambraia AI'));
 		const c = this.contentEl;
 		c.empty();
@@ -147,17 +150,19 @@ export class AiSetupModal extends Modal {
 		back.onclick = () => this.stepProvider();
 		const go = bar.createEl('button', { cls: 'mod-cta', text: tx('Verifica e carica modelli') });
 		go.onclick = async () => {
+			if (p.needsKey && !this.key) return this.stepConnect(tx('Inserisci la chiave API.'));
+			if (!normalizeBaseUrl(this.url)) return this.stepConnect(tx('Inserisci l’indirizzo del server.'));
 			if (manIn.value.trim()) {
 				this.models = [manIn.value.trim()];
 				this.chosen = manIn.value.trim();
 				return this.stepModel();
 			}
-			if (p.needsKey && !this.key) return this.stepConnect(tx('Inserisci la chiave API.'));
-			if (!normalizeBaseUrl(this.url)) return this.stepConnect(tx('Inserisci l’indirizzo del server.'));
+			const gen = this.stepGen;
 			go.disabled = true;
 			go.setText(tx('Connessione…'));
 			try {
 				const list = await this.plugin.ai.listModels(p.id, normalizeBaseUrl(this.url), this.key);
+				if (gen !== this.stepGen) return;
 				if (!list.length) return this.stepConnect(tx('Connesso, ma il server non ha modelli caricati. In LM Studio/Ollama scarica o carica un modello, oppure scrivi il nome qui sotto.'));
 				this.models = list;
 				const prev = this.plugin.settings.aiModels.find((m) => m.provider === p.id && list.includes(m.model));
@@ -165,6 +170,7 @@ export class AiSetupModal extends Modal {
 				this.embedding = this.plugin.settings.aiEmbedding?.provider === p.id ? this.plugin.settings.aiEmbedding.model : '';
 				this.stepModel();
 			} catch (e) {
+				if (gen !== this.stepGen) return;
 				this.stepConnect(e instanceof Error ? e.message : String(e));
 			}
 		};

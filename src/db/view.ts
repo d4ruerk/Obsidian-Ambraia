@@ -154,11 +154,20 @@ export class DbRenderer {
 		const s = this.cfg.source.trim();
 		let folder = this.sourceFolder();
 		if (folder === null) folder = this.app.fileManager.getNewFileParent(this.host.contextPath).path;
-		if (folder && !(this.app.vault.getAbstractFileByPath(folder) instanceof TFolder)) await this.app.vault.createFolder(folder);
+		if (folder === '/') folder = '';
+		if (folder) {
+			let cur = '';
+			for (const part of folder.split('/').filter(Boolean)) {
+				cur = cur ? `${cur}/${part}` : part;
+				if (!(this.app.vault.getAbstractFileByPath(cur) instanceof TFolder)) {
+					await this.app.vault.createFolder(cur).catch(() => undefined);
+				}
+			}
+		}
 		const path = availablePath(this.app, folder, sanitizeFileName(name || tx('Senza titolo')), 'md');
 		const f = await this.app.vault.create(path, '');
 		const fm = { ...preset };
-		if (s.startsWith('#')) fm.tags = [s.slice(1)];
+		if (s.startsWith('#')) fm.tags = [...new Set([...normTags(fm.tags), s.slice(1)])];
 		if (Object.keys(fm).length) {
 			await this.app.fileManager.processFrontMatter(f, (x: Record<string, unknown>) => Object.assign(x, fm));
 		}
@@ -549,16 +558,24 @@ export class DbRenderer {
 			const key = Object.keys(r.fm).find((k) => k.toLowerCase() === col.toLowerCase());
 			if (!key) continue;
 			await this.app.fileManager.processFrontMatter(f, (fm: Record<string, unknown>) => {
-				if (!(key in fm)) return;
+				if (!(key in fm) || key === n) return;
 				fm[n] = fm[key];
 				delete fm[key];
 			});
 			count++;
 		}
-		this.cfg.columns = this.cfg.columns.map((c) => (c === col ? n : c));
+		this.cfg.columns = [...new Set(this.cfg.columns.map((c) => (c === col ? n : c)))];
 		if (this.cfg.types[col]) {
 			this.cfg.types[n] = this.cfg.types[col];
 			delete this.cfg.types[col];
+		}
+		if (this.cfg.widths?.[col] !== undefined) {
+			this.cfg.widths[n] = this.cfg.widths[col];
+			delete this.cfg.widths[col];
+		}
+		if (this.cfg.sort) {
+			const sp = parseSort(this.cfg.sort);
+			if (sp && sp.field === col) this.cfg.sort = `${n}${sp.desc ? ' desc' : ''}`;
 		}
 		if (this.cfg.groupBy === col) this.cfg.groupBy = n;
 		if (this.cfg.dateField === col) this.cfg.dateField = n;
@@ -796,9 +813,10 @@ export class DbRenderer {
 		const sort = parseSort(this.cfg.sort);
 		for (const col of this.cfg.columns) {
 			const th = thead.createEl('th');
-			const type = col === NAME_COL ? 'text' : this.typeOf(col);
-			setIcon(th.createSpan('ambraia-db-th-icon'), col === NAME_COL ? 'type' : PROP_TYPES.find((p) => p.id === type)?.icon ?? 'text');
-			th.createSpan({ text: col === NAME_COL ? tx('Nome') : col });
+			const isName = col.toLowerCase() === NAME_COL || col.toLowerCase() === 'name';
+			const type = isName ? 'text' : this.typeOf(col);
+			setIcon(th.createSpan('ambraia-db-th-icon'), isName ? 'type' : PROP_TYPES.find((p) => p.id === type)?.icon ?? 'text');
+			th.createSpan({ text: isName ? tx('Nome') : col });
 			if (sort?.field === col) setIcon(th.createSpan('ambraia-db-th-sort'), sort.desc ? 'arrow-down' : 'arrow-up');
 			th.onclick = (e) => this.columnMenu(e, col);
 			const w = this.cfg.widths?.[col];
@@ -817,7 +835,7 @@ export class DbRenderer {
 			};
 			for (const col of this.cfg.columns) {
 				const td = tr.createEl('td');
-				if (col === NAME_COL) this.nameCell(td, r);
+				if (col.toLowerCase() === NAME_COL || col.toLowerCase() === 'name') this.nameCell(td, r);
 				else this.cell(td, r, col, ctx);
 			}
 			tr.createEl('td', { cls: 'ambraia-db-td-add' });
@@ -827,12 +845,12 @@ export class DbRenderer {
 		add.createSpan({ text: tx(' Nuovo') });
 		add.onclick = () => this.newRow();
 		// calculations row: numeric sums
-		const numCols = this.cfg.columns.filter((c) => c !== NAME_COL && (this.typeOf(c) === 'number' || (this.typeOf(c) === 'formula' && rows.some((r) => typeof ctx.value(r, c) === 'number'))));
+		const numCols = this.cfg.columns.filter((c) => c.toLowerCase() !== NAME_COL && c.toLowerCase() !== 'name' && (this.typeOf(c) === 'number' || (this.typeOf(c) === 'formula' && rows.some((r) => typeof ctx.value(r, c) === 'number'))));
 		if (numCols.length && rows.length) {
 			const tf = table.createEl('tfoot').createEl('tr');
 			for (const col of this.cfg.columns) {
 				const td = tf.createEl('td');
-				if (col === NAME_COL) td.setText(tx('Conteggio {0}', rows.length));
+				if (col.toLowerCase() === NAME_COL || col.toLowerCase() === 'name') td.setText(tx('Conteggio {0}', rows.length));
 				else if (numCols.includes(col)) {
 					const nums = rows.map((r) => ctx.value(r, col)).filter((x): x is number => typeof x === 'number');
 					const sum = nums.reduce((a, b) => a + b, 0);
@@ -857,16 +875,18 @@ export class DbRenderer {
 			const up = () => {
 				h.removeEventListener('pointermove', move);
 				h.removeEventListener('pointerup', up);
+				h.removeEventListener('pointercancel', up);
 				this.cfg.widths = { ...(this.cfg.widths ?? {}), [col]: th.offsetWidth };
 				void this.save();
 			};
 			h.addEventListener('pointermove', move);
 			h.addEventListener('pointerup', up);
+			h.addEventListener('pointercancel', up);
 		};
 	}
 
 	private cardProps(card: HTMLElement, r: Row, ctx: FormulaCtx, skip: string[]) {
-		const cols = this.cfg.columns.filter((c) => c !== NAME_COL && !skip.includes(c));
+		const cols = this.cfg.columns.filter((c) => c.toLowerCase() !== NAME_COL && c.toLowerCase() !== 'name' && !skip.includes(c));
 		for (const c of cols) {
 			const v = ctx.value(r, c);
 			if (v === null || v === '' || (Array.isArray(v) && !v.length)) continue;
@@ -1056,7 +1076,7 @@ export class DbRenderer {
 		const editable = this.typeOf(field) !== 'formula' && !isSpecial(field);
 		for (let i = 0; i < 42; i++) {
 			const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
-			if (i >= 35 && d.getMonth() !== st.month) break;
+			if (i === 35 && d.getMonth() !== st.month) break;
 			const key = ymd(d);
 			const cellEl = grid.createDiv('ambraia-cal-day');
 			if (d.getMonth() !== st.month) cellEl.addClass('is-other');

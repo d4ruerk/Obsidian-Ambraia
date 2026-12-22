@@ -62,6 +62,8 @@ export interface AmbraiaSettings {
 	bannerKey: string;
 	minimalUI: boolean;
 	explorerIcons: boolean;
+	/** Custom emoji or Lucide icon for this vault (stored per-vault in data.json). */
+	vaultIcon: string;
 	/** Notes without an icon show one picked from their name. */
 	autoIcons: boolean;
 	/** The note menu (⋯ in the top right corner) shows only the essential actions. */
@@ -97,8 +99,8 @@ export interface AmbraiaSettings {
 	numberedTasks: boolean;
 	/** Images added through Ambraia are resized/re-encoded when that makes them smaller. */
 	optimizeImages: boolean;
-	/** Target format for image optimization ('webp' universal or 'jxl' with built-in compatibility renderer). */
-	imageFormat: 'webp' | 'jxl' | 'avif';
+	/** Target format for image optimization ('webp', 'avif', 'jpeg' or 'original'). */
+	imageFormat: 'webp' | 'avif' | 'jpeg' | 'original';
 	/** Automatically optimize new images pasted/dropped/created in the vault. */
 	autoOptimizeImages: boolean;
 	/** Internal schema version for one-time settings migrations. */
@@ -197,6 +199,7 @@ export const DEFAULT_SETTINGS: AmbraiaSettings = {
 	bannerKey: 'banner',
 	minimalUI: true,
 	explorerIcons: true,
+	vaultIcon: '',
 	autoIcons: false,
 	compactNoteMenu: true,
 	autoUpdateLinks: true,

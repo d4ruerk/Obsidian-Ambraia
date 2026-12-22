@@ -86,13 +86,25 @@ interface TokenJson {
 export async function tokenRequest(http: HttpFn, url: string, body: Record<string, string>, json = false): Promise<{ access: string; refresh?: string; expiresIn?: number }> {
 	let res;
 	try {
-		res = await http({
-			url,
-			method: 'POST',
-			contentType: json ? 'application/json' : 'application/x-www-form-urlencoded',
-			body: json ? JSON.stringify(body) : form(body),
+		let toId: number | undefined;
+		const timeout = new Promise<never>((_, rej) => {
+			toId = window.setTimeout(() => rej(new NetworkError('token timeout')), 20_000);
 		});
+		try {
+			res = await Promise.race([
+				http({
+					url,
+					method: 'POST',
+					contentType: json ? 'application/json' : 'application/x-www-form-urlencoded',
+					body: json ? JSON.stringify(body) : form(body),
+				}),
+				timeout,
+			]);
+		} finally {
+			if (toId !== undefined) window.clearTimeout(toId);
+		}
 	} catch (e) {
+		if (e instanceof NetworkError) throw e;
 		throw new NetworkError(redact(String((e as Error)?.message ?? e)));
 	}
 	const j = (res.json ?? {}) as TokenJson;
@@ -127,15 +139,26 @@ export function startLoopback(page: (ok: boolean) => string, expectedState?: str
 	const settleOk = (v: { code: string; state: string }) => {
 		if (settled) return;
 		settled = true;
+		window.clearTimeout(timer);
+		closeServers();
 		resolveFn(v);
 	};
 	const settleErr = (e: Error) => {
 		if (settled) return;
 		settled = true;
+		window.clearTimeout(timer);
+		closeServers();
 		rejectFn(e);
 	};
 	const handler = (req: import('http').IncomingMessage, res: import('http').ServerResponse) => {
-		const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+		let url: URL;
+		try {
+			url = new URL(req.url ?? '/', 'http://127.0.0.1');
+		} catch {
+			res.writeHead(400);
+			res.end();
+			return;
+		}
 		const code = url.searchParams.get('code');
 		const error = url.searchParams.get('error');
 		const state = url.searchParams.get('state') ?? '';

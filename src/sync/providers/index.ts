@@ -93,7 +93,7 @@ export async function exchangeCode(http: HttpFn, c: Credentials, code: string, v
 			}
 			last = new AuthError(j?.error ?? String(res.status));
 		} catch (e) {
-			last = e;
+			last = new NetworkError(redact(String((e as Error)?.message ?? e)));
 		}
 	}
 	throw last;

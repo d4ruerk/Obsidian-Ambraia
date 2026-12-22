@@ -386,7 +386,12 @@ export class SyncEngine {
 		}
 		if (md5(result) !== md5(cd)) {
 			const f = await this.remote.update(canonical.id, result, canonical);
-			this.state.remote[canonical.id] = { ...canonical, ...f };
+			if (f.id !== canonical.id) {
+				this.removeRemote(canonical.id);
+				this.addRemote({ ...canonical, ...f }, p);
+			} else {
+				this.state.remote[canonical.id] = { ...canonical, ...f };
+			}
 		}
 		await this.remote.trash(dup.id);
 		delete this.state.remote[dup.id];
@@ -446,7 +451,7 @@ export class SyncEngine {
 		try {
 			changes = await this.remoteChanges(full);
 		} catch (e) {
-			if (e instanceof HttpError && (e.status === 410 || e.status === 404 || e.status === 400) && this.state.tokenKind === 'feed') {
+			if (e instanceof HttpError && (e.status === 410 || e.status === 404 || e.status === 400) && (this.state.tokenKind === 'feed' || this.state.tokenKind === 'probe')) {
 				this.log('Change token expired, full remote refresh');
 				await this.fullRemoteRefresh();
 				this.rebuildIndex();
@@ -702,8 +707,15 @@ export class SyncEngine {
 			try {
 				const parentId = await this.ensureRemoteFolder(parentOf(r.to));
 				const moved = await this.remote.move(b.id, nameOf(r.to), parentId, rf.parentId);
-				this.state.remote[b.id] = { ...rf, ...moved };
-				this.moveBase(r.from, r.to);
+				if (moved.id !== b.id) {
+					this.removeRemote(b.id);
+					this.addRemote({ ...rf, ...moved }, r.to);
+					this.moveBase(r.from, r.to);
+					if (this.state.base[r.to]) this.state.base[r.to].id = moved.id;
+				} else {
+					this.state.remote[b.id] = { ...rf, ...moved };
+					this.moveBase(r.from, r.to);
+				}
 				this.rebuildIndex();
 				for (const k of Object.keys(this.state.base)) if (isUnder(k, r.to)) candidates.add(k);
 				this.report.renamedRemote.push(`${r.from} → ${r.to}`);
@@ -870,7 +882,8 @@ export class SyncEngine {
 
 		// File <-> folder type clash: keep the local item under a conflict name
 		if (entry && R && entry.isFolder !== R.isFolder) {
-			const np = this.conflictPath(p, (x) => this.pathToIds.has(x));
+			const sibs = new Set(await this.siblings(p));
+			const np = this.conflictPath(p, (x) => this.pathToIds.has(x) || sibs.has(x));
 			await this.vaultLock(async () => {
 				this.opts.onLocalWrite?.(p, '');
 				this.opts.onLocalWrite?.(np, '');

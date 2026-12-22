@@ -45,9 +45,8 @@ export function dateFromPath(cfg: PeriodicConfig, path: string): Moment | null {
 	}
 	const depth = cfg.format.split('/').length;
 	const parts = rel.split('/');
-	if (parts.length < depth) return null;
-	const tail = parts.slice(-depth).join('/');
-	const m = moment(tail, cfg.format, true);
+	if (parts.length !== depth) return null;
+	const m = moment(rel, cfg.format, true);
 	return m.isValid() ? m : null;
 }
 
@@ -130,14 +129,15 @@ const DUE_RE = /(?:📅|🗓️?|⏳|due::|scadenza::|\[due::\s*)\s*(\d{4}-\d{2}
 /** Extracts tasks with a due/scheduled date (Tasks plugin 📅 / ⏳, Dataview due:: syntax). */
 export function parseTasks(content: string): { line: number; text: string; done: boolean; date: string }[] {
 	const out: { line: number; text: string; done: boolean; date: string }[] = [];
-	const lines = content.split(/\r?\n/);
+	const clean = content.startsWith('\uFEFF') ? content.slice(1) : content;
+	const lines = clean.split(/\r?\n/);
 	let fenceChar = '';
 	let fenceLen = 0;
-	let inFm = lines[0] === '---';
+	let inFm = lines[0] === '---' && lines.slice(1).some((x) => x === '---' || x === '...');
 	lines.forEach((l, i) => {
 		if (i === 0 && inFm) return;
 		if (inFm) {
-			if (l === '---') inFm = false;
+			if (l === '---' || l === '...') inFm = false;
 			return;
 		}
 		const fm = /^\s*(`{3,}|~{3,})/.exec(l);
@@ -156,11 +156,13 @@ export function parseTasks(content: string): { line: number; text: string; done:
 		if (!m) return;
 		const d = DUE_RE.exec(m[4]);
 		if (!d) return;
+		const validDate = toDay(d[1]);
+		if (!validDate) return;
 		const text = m[4]
 			.replace(/\s*(?:📅|🗓️?|⏳|🛫|➕|✅|❌)\s*\d{4}-\d{2}-\d{2}/gu, '')
 			.replace(/\[?(?:due|scadenza)::\s*\d{4}-\d{2}-\d{2}\]?/g, '')
 			.trim();
-		out.push({ line: i, text, done: m[2] !== ' ', date: d[1] });
+		out.push({ line: i, text, done: m[2] !== ' ', date: validDate });
 	});
 	return out;
 }
@@ -172,7 +174,7 @@ export function toggleTaskLine(line: string): string | null {
 	const done = m[2] !== ' ';
 	let rest = m[4];
 	if (done) rest = rest.replace(/\s*✅\s*\d{4}-\d{2}-\d{2}/u, '');
-	else if (/📅|⏳/u.test(rest)) rest = rest + ' ✅ ' + isoDay(new Date());
+	else if (/📅|🗓️?|⏳/u.test(rest)) rest = rest + ' ✅ ' + isoDay(new Date());
 	return m[1] + (done ? ' ' : 'x') + m[3] + rest;
 }
 

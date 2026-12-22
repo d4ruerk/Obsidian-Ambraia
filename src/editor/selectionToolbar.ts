@@ -143,15 +143,16 @@ export function selectionToolbar(plugin: AmbraiaPlugin): Extension {
 					const label = text.trim();
 					bar.hide();
 					new PagePicker(plugin, /^(https?:\/\/|www\.)/i.test(label) ? '' : label, async (target, typed, url) => {
+						if (to > v.state.doc.length || v.state.sliceDoc(from, to) !== text) return;
 						if (url) return replaceSel(v, from, to, `[${label.replace(/[[\]]/g, '') || url}](${url.replace(/\s/g, '%20')})`, false);
 						const f = target ?? (await plugin.createPageNamed(typed, file));
-						if (f) replaceSel(v, from, to, plugin.linkTo(f, file?.path ?? '', label), false);
+						if (f && to <= v.state.doc.length && v.state.sliceDoc(from, to) === text) replaceSel(v, from, to, plugin.linkTo(f, file?.path ?? '', label), false);
 					}).open();
 				};
 				const extract = async () => {
 					const r = lineRange(v, from, to);
 					const body = v.state.sliceDoc(r.from, r.to);
-					const firstLine = stripFormatting(body.split('\n').find((l) => l.trim()) ?? tx('Nuova pagina')).replace(/^[#>\-*+\d.\s[\]x]+/, '');
+					const firstLine = stripFormatting(body.split('\n').find((l) => l.trim()) ?? tx('Nuova pagina')).replace(/^(?:[#>\-*+\d.\s]+|\[\s*[xX]?\s*\]\s*)+/, '');
 					const name = await prompt(app, tx('Sposta in una nuova pagina'), sanitizeFileName(firstLine).slice(0, 60), tx('Titolo della nuova pagina'), tx('Crea pagina'));
 					if (!name) return;
 					const f = await app.vault.create(availablePath(app, file?.parent?.path ?? '', sanitizeFileName(name), 'md'), body + '\n');
@@ -188,7 +189,7 @@ export function selectionToolbar(plugin: AmbraiaPlugin): Extension {
 									/* ignore */
 								}
 								const t = await prompt(app, tx('Titolo del link'), guess, '', tx('Applica'));
-								if (t) replaceSel(v, from, to, `[${t}](${full})`);
+								if (t && to <= v.state.doc.length && v.state.sliceDoc(from, to) === text) replaceSel(v, from, to, `[${t}](${full})`);
 							},
 						},
 						{ icon: 'copy', label: tx('Copia il link'), onClick: copy },
@@ -208,14 +209,26 @@ export function selectionToolbar(plugin: AmbraiaPlugin): Extension {
 							icon: 'arrow-up-right',
 							text: tx('Apri'),
 							label: tx('Apri il link'),
-							onClick: () => (/^[a-z]+:\/\//i.test(target) ? openExternal(target) : app.workspace.openLinkText(decodeURI(target), file?.path ?? '', false)),
+							onClick: () => {
+								if (/^[a-z]+:\/\//i.test(target)) {
+									openExternal(target);
+									return;
+								}
+								let decoded = target;
+								try {
+									decoded = decodeURI(target);
+								} catch {
+									/* keep raw */
+								}
+								void app.workspace.openLinkText(decoded, file?.path ?? '', false);
+							},
 						},
 						{
 							icon: 'pencil',
 							label: tx('Modifica il testo del link'),
 							onClick: async () => {
 								const n = await prompt(app, tx('Testo del link'), shown, '', tx('Applica'));
-								if (n === null) return;
+								if (n === null || t0 > v.state.doc.length || v.state.sliceDoc(f0, t0) !== t) return;
 								const out = wl ? (n && n !== wl[1] ? `[[${wl[1]}|${n}]]` : `[[${wl[1]}]]`) : `[${n || target}](${target})`;
 								replaceSel(v, f0, t0, out);
 							},

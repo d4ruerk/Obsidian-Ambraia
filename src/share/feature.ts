@@ -71,8 +71,10 @@ export class SharingFeature {
 		return out;
 	}
 
+	private unloaded = false;
 	async load() {
 		await this.store.load();
+		if (this.unloaded) return;
 		this.plugin.registerEvent(this.app.vault.on('rename', (f, old) => this.store.onRename(old, f.path)));
 		this.applyServe();
 		// mobile apps are suspended in the background: reconnect when they come back
@@ -91,6 +93,7 @@ export class SharingFeature {
 	}
 
 	unload() {
+		this.unloaded = true;
 		this.server.stop();
 	}
 

@@ -105,7 +105,7 @@ async function defaultRelayHttp(url: string, method: string, body?: string, thro
 			method,
 			...(body !== undefined ? { body } : {}),
 			headers: {
-				'User-Agent': 'Ambraia/1.1.5 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
+				'User-Agent': 'Ambraia/1.2.0 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
 				'X-Firebase': 'no',
 				'X-UnifiedPush': '0',
 			},
@@ -218,15 +218,18 @@ async function sealPinCheckKey(pin: string, pinCheckKey: Uint8Array): Promise<Pi
 }
 
 async function openPinCheckKey(header: PinHeader, pin: string): Promise<Uint8Array> {
-	const salt = unb64(header.salt);
-	const wrapNonce = unb64(header.wrapNonce);
-	const wrapCt = unb64(header.wrapCt);
-	const commit = unb64(header.commit);
+	if (!header?.kdf || header.kdf.m < 8192 || header.kdf.m > 1048576 || header.kdf.t < 1 || header.kdf.t > 10 || header.kdf.p < 1 || header.kdf.p > 4) {
+		throw new WrongKeyError('wrong-pin');
+	}
 	const pw = te.encode(pin.normalize('NFC'));
-	const aad = te.encode(canonical({ type: 'pin', kdf: header.kdf, salt: header.salt }));
 	let kek: Uint8Array | null = null;
 	let okm: Uint8Array | null = null;
 	try {
+		const salt = unb64(header.salt);
+		const wrapNonce = unb64(header.wrapNonce);
+		const wrapCt = unb64(header.wrapCt);
+		const commit = unb64(header.commit);
+		const aad = te.encode(canonical({ type: 'pin', kdf: header.kdf, salt: header.salt }));
 		kek = await deriveArgon2id(pw, salt, { ...header.kdf, dkLen: 32 });
 		okm = await hkdfSha512(kek, salt, 'ambraia:v2:pin-wrap', 64);
 		const wrapKey = okm.subarray(0, 32);
@@ -450,9 +453,11 @@ export class PairLinkSession {
 				onExpired?.();
 				return;
 			}
-			void this.pollOnce().then((res) => {
-				if (res.transferred) onTransferred(res.deviceName ?? 'Obsidian');
-			});
+			void this.pollOnce()
+				.then((res) => {
+					if (res.transferred) onTransferred(res.deviceName ?? 'Obsidian');
+				})
+				.catch(() => undefined);
 		}, intervalMs);
 	}
 
@@ -691,6 +696,7 @@ export class PairRedeemSession {
 			s.syncConfigPlugins = bundle.syncSettings.syncConfigPlugins;
 			s.ignorePatterns = bundle.syncSettings.ignorePatterns;
 
+			const addedIds: string[] = [];
 			for (const targetEntry of bundle.targets) {
 				let mgr = this.hub.get(targetEntry.id) ?? this.hub.findUnlinked(targetEntry.provider, targetEntry.folder);
 				if (!mgr) {
@@ -707,8 +713,11 @@ export class PairRedeemSession {
 						},
 						targetEntry.credentials,
 					);
+					addedIds.push(mgr.id);
 				}
-				await mgr.applyBootstrapTarget(targetEntry, targetEntry.protected ? dek : null, keyfileKid);
+				const kfVaultId = g.header.kind === 'keyfile' ? g.header.keyfile.vaultId : undefined;
+				const targetDek = targetEntry.protected && (!kfVaultId || targetEntry.vaultId === kfVaultId) ? dek : null;
+				await mgr.applyBootstrapTarget(targetEntry, targetDek, keyfileKid);
 			}
 
 			this.wipe();
@@ -716,6 +725,8 @@ export class PairRedeemSession {
 		} catch (e) {
 			if (settingsMutated) {
 				Object.assign(s, prevSettings);
+				const hubWithPlugin = this.hub as unknown as { plugin?: { saveSettings?: () => Promise<void> } };
+				await hubWithPlugin.plugin?.saveSettings?.().catch(() => undefined);
 			}
 			// Only count WrongKeyError against rate limit, not transient network errors (#61)
 			if (e instanceof WrongKeyError) {

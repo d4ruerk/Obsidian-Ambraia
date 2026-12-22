@@ -36,6 +36,7 @@ const MAX_READ = 14000;
 
 function isPathAllowed(plugin: AmbraiaPlugin, path: string, ctx?: ToolContext): boolean {
 	const p = normalizePath(path);
+	if (/(?:^|\/)\.\.(?:\/|$)/.test(p)) return false;
 	const cfg = (plugin.app.vault.configDir || '').replace(/\/+$/, '');
 	if (!p || (!!cfg && (p === cfg || p.startsWith(cfg + '/')))) return false;
 	const ex = plugin.ai.excludedFolders();
@@ -154,7 +155,7 @@ export function buildTools(plugin: AmbraiaPlugin): Tool[] {
 				if (!d.isValid()) return tx('Data non valida, usa AAAA-MM-GG.');
 				const cfg = dailyConfig(app, plugin.settings);
 				const f = findPeriodic(app, cfg, d);
-				const tasks = await plugin.tasksOn(d.format('YYYY-MM-DD'));
+				const tasks = (await plugin.tasksOn(d.format('YYYY-MM-DD'))).filter((t) => isPathAllowed(plugin, t.file.path, ctx));
 				const taskText = tasks.length ? tx('\n\nAttività con scadenza in questa data:\n') + tasks.map((t) => `- [${t.done ? 'x' : ' '}] ${t.text} (${t.file.path})`).join('\n') : '';
 				if (!f) return tx('Non esiste ancora una nota del giorno per {0}.{1}', d.format('YYYY-MM-DD'), taskText);
 				const denied = assertPathAllowed(plugin, f.path, ctx);
@@ -200,10 +201,16 @@ export function buildTools(plugin: AmbraiaPlugin): Tool[] {
 				let f = /^(oggi|today)$/i.test(raw.trim()) ? null : resolveNote(plugin, raw);
 				const content = str(a.content);
 				if (!f && /^(oggi|today)$/i.test(raw.trim())) {
-					if (!(await ctx.confirm(tx('Aggiungere alla nota di oggi?'), preview(content)))) return tx('L’utente ha rifiutato la modifica.');
-					f = await createPeriodic(app, dailyConfig(app, plugin.settings), moment());
+					const dailyCfg = dailyConfig(app, plugin.settings);
+					const existingDaily = findPeriodic(app, dailyCfg, moment());
+					const targetPath = existingDaily?.path ?? `${dailyCfg.folder ? dailyCfg.folder + '/' : ''}${moment().format(dailyCfg.format)}.md`;
+					const denied = assertPathAllowed(plugin, targetPath, ctx);
+					if (denied) return { ok: false, output: denied };
+					if (!(await ctx.confirm(tx('Aggiungere alla nota di oggi?'), preview(content)))) return { ok: false, output: tx('L’utente ha rifiutato la modifica.') };
+					f = await createPeriodic(app, dailyCfg, moment());
 				} else {
 					if (!f) return { ok: false, output: tx('Nota non trovata: {0}', raw) };
+					if (f.extension.toLowerCase() !== 'md') return { ok: false, output: tx('Solo le note Markdown possono essere modificate: {0}', f.path) };
 					const denied = assertPathAllowed(plugin, f.path, ctx);
 					if (denied) return { ok: false, output: denied };
 					if (!(await ctx.confirm(tx('Aggiungere testo a “{0}”?', f.basename), preview(content)))) return { ok: false, output: tx('L’utente ha rifiutato la modifica.') };
@@ -230,6 +237,7 @@ export function buildTools(plugin: AmbraiaPlugin): Tool[] {
 			run: async (a, ctx) => {
 				const f = resolveNote(plugin, str(a.path));
 				if (!f) return { ok: false, output: tx('Nota non trovata: {0}', a.path) };
+				if (f.extension.toLowerCase() !== 'md') return { ok: false, output: tx('Solo le note Markdown possono essere modificate: {0}', f.path) };
 				const denied = assertPathAllowed(plugin, f.path, ctx);
 				if (denied) return { ok: false, output: denied };
 				const findRaw = str(a.find);
@@ -290,7 +298,7 @@ export function buildTools(plugin: AmbraiaPlugin): Tool[] {
 			available: (p) => p.settings.aiWebSearch !== 'off',
 			describe: (a) => tx('Cerco sul web “{0}”', a.query ?? ''),
 			run: async (a, ctx) => {
-				const r = await webSearch(plugin.ai.searchOpts(), str(a.query), Math.min(10, Number(a.limit) || 6));
+				const r = await webSearch(plugin.ai.searchOpts(), str(a.query), Math.max(1, Math.min(10, Math.floor(Number(a.limit) || 6))));
 				if (r.engine === 'google' && (r.suggestions || r.queries?.length)) ctx.onSearch?.({ html: r.suggestions, queries: r.queries ?? [] });
 				return searchText(r);
 			},
@@ -301,7 +309,7 @@ export function buildTools(plugin: AmbraiaPlugin): Tool[] {
 				description: tx('Salva nella memoria a lungo termine un fatto o una preferenza stabile dell’utente, da ricordare nelle chat future. Una frase breve.'),
 				parameters: obj({ fact: { type: 'string', description: tx('Cosa ricordare') } }, ['fact']),
 			},
-			available: (p) => p.settings.aiMemory,
+			available: (p) => p.settings.aiMemory && p.settings.aiWrites !== 'never',
 			describe: () => tx('Aggiorno la memoria'),
 			run: async (a, ctx) => {
 				const fact = str(a.fact).trim().slice(0, 500);

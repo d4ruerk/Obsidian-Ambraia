@@ -8,7 +8,7 @@ import { expandTemplate } from './prompts';
 import { modelLabel } from './providers';
 import { allActions } from './inline';
 import { availablePath, copyToClipboard, sanitizeFileName } from '../ui/util';
-import { clip, fetchWeb, fileText, isReadable, listProjects, parseProject, Project, URL_RE } from './local';
+import { clip, ensureFolderFor, fetchWeb, fileText, isReadable, listProjects, parseProject, Project, URL_RE } from './local';
 import { tx } from '../i18n';
 import { markAiContent } from './marking';
 
@@ -283,11 +283,12 @@ export class AiChatView extends ItemView {
 		const sel = this.modelSel;
 		sel.empty();
 		const ms = this.plugin.ai.models();
+		if (!ms.length) sel.createEl('option', { value: '', text: tx('Nessun modello'), attr: { disabled: 'true' } });
 		for (const m of ms) sel.createEl('option', { value: m.id, text: modelLabel(m) });
 		sel.createEl('option', { value: '__add', text: tx('＋ Aggiungi modello…') });
 		const cur = this.plugin.ai.model(this.modelId);
 		this.modelId = cur?.id ?? '';
-		sel.value = cur ? cur.id : '__add';
+		sel.value = cur ? cur.id : '';
 	}
 
 	private updatePlaceholder() {
@@ -380,11 +381,14 @@ export class AiChatView extends ItemView {
 		// [[links]] typed in the message are attached too
 		const excluded = this.plugin.ai.excludedFolders();
 		const cfgDir = (this.app.vault.configDir || '').replace(/\/+$/, '');
-		const isEx = (p: string) => (!!cfgDir && (p === cfgDir || p.startsWith(cfgDir + '/'))) || excluded.some((e) => {
-			const x = e.replace(/^\/+|\/+$/g, '').toLowerCase();
-			const pl = p.toLowerCase();
-			return !!x && (pl === x || pl.startsWith(x + '/'));
-		});
+		const isEx = (p: string) =>
+			/(?:^|\/)\.\.(?:\/|$)/.test(p) ||
+			(!!cfgDir && (p === cfgDir || p.startsWith(cfgDir + '/'))) ||
+			excluded.some((e) => {
+				const x = e.replace(/^\/+|\/+$/g, '').toLowerCase();
+				const pl = p.toLowerCase();
+				return !!x && (pl === x || pl.startsWith(x + '/'));
+			});
 		for (const m of text.matchAll(/\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]/g)) {
 			const f = this.app.metadataCache.getFirstLinkpathDest(m[1].trim(), act?.path ?? '');
 			if (f && isReadable(f) && !isEx(f.path) && !paths.includes(f.path)) paths.push(f.path);
@@ -618,7 +622,12 @@ export class AiChatView extends ItemView {
 		if (project) {
 			const pf = this.app.vault.getAbstractFileByPath(project);
 			this.project = pf instanceof TFile ? parseProject(pf.path, await this.app.vault.cachedRead(pf)) : null;
+		} else {
+			this.project = null;
 		}
+		this.selections = [];
+		this.images = [];
+		this.extraNotes = [];
 		if (created) this.created = created;
 		this.chatFile = f;
 		this.refresh();
@@ -642,7 +651,7 @@ export class AiChatView extends ItemView {
 			await vault.modify(this.chatFile, md);
 		} else {
 			const folder = normalizePath(this.plugin.settings.aiChatsFolder || 'Ambraia/Chat');
-			if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder).catch(() => undefined);
+			await ensureFolderFor(this.app, folder + '/x.md');
 			this.chatFile = await vault.create(availablePath(this.app, folder, this.chatTitle(), 'md'), md);
 		}
 		if (explicit) {
@@ -652,26 +661,32 @@ export class AiChatView extends ItemView {
 		return this.chatFile;
 	}
 
+	private sending = false;
 	/** Sends a message. `override.content` replaces the API content (custom prompts). */
 	async send(text?: string, override: { content?: string; noContext?: boolean } = {}) {
-		if (this.busy) return;
+		if (this.busy || this.sending) return;
 		const typed = text ?? this.inputEl.value.trim();
 		if (!typed && !this.images.length) return;
 		if (!this.plugin.ai.ready) {
 			this.plugin.openAiSetup();
 			return;
 		}
-		if (text === undefined) {
-			this.inputEl.value = '';
-			this.onInput();
+		this.sending = true;
+		try {
+			if (text === undefined) {
+				this.inputEl.value = '';
+				this.onInput();
+			}
+			const ctx = override.noContext ? { block: '', paths: [] as string[] } : await this.buildContext(typed);
+			const body = override.content ?? typed;
+			const content = ctx.block ? tx('Contesto allegato dall’utente:\n\n{0}\n\n---\n\n{1}', ctx.block, body) : body;
+			this.entries.push({ role: 'user', content, display: typed || '(immagine)', images: this.images.length ? [...this.images] : undefined, context: ctx.paths.length ? ctx.paths : undefined });
+			this.selections = [];
+			this.images = [];
+			this.renderChips();
+		} finally {
+			this.sending = false;
 		}
-		const ctx = override.noContext ? { block: '', paths: [] as string[] } : await this.buildContext(typed);
-		const body = override.content ?? typed;
-		const content = ctx.block ? tx('Contesto allegato dall’utente:\n\n{0}\n\n---\n\n{1}', ctx.block, body) : body;
-		this.entries.push({ role: 'user', content, display: typed || '(immagine)', images: this.images.length ? [...this.images] : undefined, context: ctx.paths.length ? ctx.paths : undefined });
-		this.selections = [];
-		this.images = [];
-		this.renderChips();
 		await this.generate();
 	}
 
@@ -679,11 +694,21 @@ export class AiChatView extends ItemView {
 	history(): ChatMsg[] {
 		const turns = Math.max(1, this.plugin.settings.aiHistoryTurns) * 2;
 		const list = this.entries.filter((e) => !e.error).slice(-turns);
-		return list.map((e, i) => {
+		while (list.length && list[0].role === 'assistant') list.shift();
+		const out: ChatMsg[] = [];
+		for (let i = 0; i < list.length; i++) {
+			const e = list[i];
 			const last = i === list.length - 1;
 			const content = e.role === 'assistant' ? stripThinking(e.content) : last ? e.content : e.content.length > 6000 ? (e.display ?? e.content.slice(-6000)) : e.content;
-			return { role: e.role, content, images: last ? e.images : undefined };
-		});
+			if (e.role === 'user' && out.length && out[out.length - 1].role === 'user') {
+				const prev = out[out.length - 1];
+				prev.content += '\n\n' + content;
+				if (last && e.images) prev.images = [...(prev.images ?? []), ...e.images];
+			} else {
+				out.push({ role: e.role, content, images: last ? e.images : undefined });
+			}
+		}
+		return out;
 	}
 
 	async regenerate() {
@@ -781,6 +806,8 @@ export class AiChatView extends ItemView {
 	}
 
 	private confirmCard(parent: HTMLElement, title: string, preview: string): Promise<boolean> {
+		if (this.abort?.signal.aborted) return Promise.resolve(false);
+		const sig = this.abort?.signal;
 		return new Promise((resolve) => {
 			const card = parent.createDiv('ambraia-ai-confirm');
 			card.createDiv({ cls: 'ambraia-ai-confirm-title', text: title });
@@ -789,11 +816,11 @@ export class AiChatView extends ItemView {
 			const finish = (ok: boolean) => {
 				bar.empty();
 				bar.createSpan({ cls: ok ? 'ambraia-ai-ok' : 'ambraia-ai-muted', text: ok ? tx('Consentito') : tx('Rifiutato') });
-				this.abort?.signal.removeEventListener('abort', onAbort);
+				sig?.removeEventListener('abort', onAbort);
 				resolve(ok);
 			};
 			const onAbort = () => finish(false);
-			this.abort?.signal.addEventListener('abort', onAbort);
+			sig?.addEventListener('abort', onAbort);
 			const yes = bar.createEl('button', { cls: 'mod-cta', text: tx('Consenti') });
 			yes.onclick = () => finish(true);
 			const no = bar.createEl('button', { text: tx('Rifiuta') });
@@ -919,7 +946,8 @@ export class AiChatView extends ItemView {
 		if (v.getMode() !== 'source') return new Notice(tx('Passa la nota in modalità modifica per inserire la risposta.'));
 		const ed = v.editor;
 		if (replace && !ed.somethingSelected()) return new Notice(tx('Nessun testo selezionato nella nota.'));
-		ed.replaceSelection(text);
+		if (replace) ed.replaceSelection(text);
+		else ed.replaceRange(text, ed.getCursor('to'));
 		void markAiContent(this.app, v.file, this.plugin.settings.aiMarkOutput);
 		new Notice(replace ? tx('Selezione sostituita.') : tx('Inserito in “{0}”.', v.file?.basename));
 	}

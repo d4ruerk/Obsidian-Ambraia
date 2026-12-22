@@ -161,7 +161,7 @@ export class VfsRemoteStorage {
 	}
 
 	get maxFileSize(): number | undefined {
-		return this.inner.maxFileSize ? this.inner.maxFileSize - 512 : undefined;
+		return this.inner.maxFileSize ? Math.floor(this.inner.maxFileSize * 0.88) - 512 : undefined;
 	}
 
 	space() {
@@ -218,11 +218,13 @@ export class VfsRemoteStorage {
 
 		const bucketFolders = new Map<string, RemoteFile>();
 		let metaFolder: RemoteFile | null = null;
+		const metaFolderIds = new Set<string>();
 
 		const bucketIdToName = new Map<string, string>();
 		for (const f of all) {
 			if (!f.isFolder || f.parentId !== rootId) continue;
 			if (f.name === metaName) {
+				metaFolderIds.add(f.id);
 				if (!metaFolder) {
 					metaFolder = f;
 					this.metaDirCache = f;
@@ -244,7 +246,7 @@ export class VfsRemoteStorage {
 
 		for (const f of all) {
 			if (f.isFolder || !f.parentId) continue;
-			if (metaFolder && f.parentId === metaFolder.id) {
+			if (metaFolderIds.has(f.parentId)) {
 				if (SNAP_RE.test(f.name)) snapshots.push(f);
 				else if (DELTA_RE.test(f.name)) deltas.push(f);
 				else if (DEV_RE.test(f.name)) devices.push(f);
@@ -383,7 +385,7 @@ export class VfsRemoteStorage {
 				const ref = list[idx++];
 				try {
 					const d = await this.downloadBlob(ref.bucket, ref.objectId, ref.file);
-					parsed.push({ objectId: d.objectId, bucket: ref.bucket, meta: d.meta, size: ref.file.size });
+					parsed.push({ objectId: d.objectId, bucket: ref.bucket, meta: d.meta, size: d.content.byteLength });
 				} catch (e) {
 					// Skip only integrity errors; propagate network/auth errors (#73)
 					if (!(e instanceof IntegrityError)) throw e;

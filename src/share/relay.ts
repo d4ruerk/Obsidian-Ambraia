@@ -90,7 +90,7 @@ export class Relay {
 		let backoff = 3000;
 		const seen = new Set<string>();
 		const deliver = (m: RelayMessage) => {
-			if (!m || m.event !== 'message' || !m.id || seen.has(m.id)) return;
+			if (closed || !m || m.event !== 'message' || !m.id || seen.has(m.id)) return;
 			seen.add(m.id);
 			if (seen.size > 2000) seen.clear();
 			last = m.id;
@@ -147,10 +147,17 @@ export class Relay {
 			close() {
 				closed = true;
 				if (timer) window.clearTimeout(timer);
-				try {
-					ws?.close();
-				} catch {
-					/* already closed */
+				if (ws) {
+					ws.onopen = null;
+					ws.onmessage = null;
+					ws.onclose = null;
+					ws.onerror = null;
+					try {
+						ws.close();
+					} catch {
+						/* already closed */
+					}
+					ws = null;
 				}
 			},
 		};

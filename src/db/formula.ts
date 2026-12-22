@@ -13,7 +13,7 @@ export type Value = string | number | boolean | null | Date | Value[];
 type Tok =
 	| { t: 'num'; v: number }
 	| { t: 'str'; v: string }
-	| { t: 'id'; v: string }
+	| { t: 'id'; v: string; quoted?: boolean }
 	| { t: 'op'; v: string }
 	| { t: 'eof' };
 
@@ -58,7 +58,7 @@ export function tokenize(src: string): Tok[] {
 			// `property with spaces`
 			const j = src.indexOf('`', i + 1);
 			if (j < 0) throw new FormulaError(tx('Nome proprietà non chiuso'));
-			out.push({ t: 'id', v: src.slice(i + 1, j) });
+			out.push({ t: 'id', v: src.slice(i + 1, j), quoted: true });
 			i = j + 1;
 			continue;
 		}
@@ -117,9 +117,10 @@ const MAX_DEPTH = 64;
 export function parse(src: string): Node {
 	const rawToks = tokenize(src);
 	// Treat Italian 'e'/'o' as binary ops only when sitting between value tokens (#M3)
-	const isValEnd = (t: Tok | undefined) => !!t && (t.t === 'num' || t.t === 'str' || t.t === 'id' || (t.t === 'op' && (t.v === ')' || t.v === ']')));
+	const WORD_SET = new Set(['and', 'or', 'not', 'e', 'o']);
+	const isValEnd = (t: Tok | undefined) => !!t && (t.t === 'num' || t.t === 'str' || (t.t === 'id' && (t.quoted || !WORD_SET.has(t.v.toLowerCase()))) || (t.t === 'op' && (t.v === ')' || t.v === ']')));
 	const toks = rawToks.map((t, i) => {
-		if (t.t !== 'id') return t;
+		if (t.t !== 'id' || t.quoted) return t;
 		const low = t.v.toLowerCase();
 		if (low === 'and' || low === 'or' || low === 'not') return { t: 'op' as const, v: WORD_OPS[low] };
 		if ((low === 'e' || low === 'o') && isValEnd(rawToks[i - 1]) && rawToks[i + 1]?.t !== 'eof') {
@@ -246,7 +247,7 @@ export function toDate(v: Value): Date | null {
 		const [y, mo, da] = [Number(m[1]), Number(m[2]), Number(m[3])];
 		const check = new Date(Date.UTC(y, mo - 1, da));
 		if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== da) return null;
-		const d = new Date(m[4] ? v.trim() : `${m[1]}-${m[2]}-${m[3]}T00:00:00`);
+		const d = new Date(m[4] ? v.trim().replace(' ', 'T') : `${m[1]}-${m[2]}-${m[3]}T00:00:00`);
 		return Number.isNaN(d.getTime()) ? null : d;
 	}
 	return null;
@@ -295,7 +296,10 @@ export function equals(a: Value, b: Value): boolean {
 		if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => equals(x, b[i]));
 		return false;
 	}
-	if (typeof a === 'number' || typeof b === 'number') return toNum(a) === toNum(b);
+	if (typeof a === 'number' || typeof b === 'number') {
+		const isNumLike = (x: Value) => typeof x === 'number' || typeof x === 'boolean' || (typeof x === 'string' && x.trim() !== '' && !Number.isNaN(Number(x)));
+		return isNumLike(a) && isNumLike(b) && toNum(a) === toNum(b);
+	}
 	if (typeof a === 'boolean' || typeof b === 'boolean') return truthy(a) === truthy(b);
 	return String(a).toLowerCase() === String(b).toLowerCase();
 }
@@ -341,7 +345,7 @@ const FNS: Record<string, Fn> = {
 	contains: (a) => contains(a[0], a[1]),
 	startswith: (a) => toStr(a[0]).toLowerCase().startsWith(toStr(a[1]).toLowerCase()),
 	endswith: (a) => toStr(a[0]).toLowerCase().endsWith(toStr(a[1]).toLowerCase()),
-	empty: (a) => !truthy(a[0]) && a[0] !== 0,
+	empty: (a) => a[0] === null || a[0] === undefined || a[0] === '' || (Array.isArray(a[0]) && a[0].length === 0),
 	round: (a) => {
 		const f = 10 ** toNum(a[1] ?? 0);
 		return Math.round(toNum(a[0]) * f) / f;
@@ -352,16 +356,16 @@ const FNS: Record<string, Fn> = {
 	sqrt: (a) => Math.sqrt(toNum(a[0])),
 	pow: (a) => toNum(a[0]) ** toNum(a[1]),
 	min: (a) => {
-		const f = a.flat().map(toNum);
+		const f = a.flat().filter((x) => x !== null && x !== undefined && x !== '').map(toNum);
 		return f.length ? Math.min(...f) : null;
 	},
 	max: (a) => {
-		const f = a.flat().map(toNum);
+		const f = a.flat().filter((x) => x !== null && x !== undefined && x !== '').map(toNum);
 		return f.length ? Math.max(...f) : null;
 	},
 	sum: (a) => a.flat().reduce<number>((s, x) => s + toNum(x), 0),
 	avg: (a) => {
-		const f = a.flat();
+		const f = a.flat().filter((x) => x !== null && x !== undefined && x !== '');
 		return f.length ? f.reduce<number>((s, x) => s + toNum(x), 0) / f.length : 0;
 	},
 	number: (a) => toNum(a[0]),
@@ -382,8 +386,19 @@ const FNS: Record<string, Fn> = {
 		const r = new Date(d);
 		const n = toNum(a[1]);
 		const unit = toStr(a[2] ?? 'days').toLowerCase();
-		if (unit.startsWith('month') || unit.startsWith('mes')) r.setMonth(r.getMonth() + n);
-		else if (unit.startsWith('year') || unit.startsWith('ann')) r.setFullYear(r.getFullYear() + n);
+		if (unit.startsWith('month') || unit.startsWith('mes')) {
+			const origDay = r.getDate();
+			r.setDate(1);
+			r.setMonth(r.getMonth() + n);
+			const last = new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate();
+			r.setDate(Math.min(origDay, last));
+		} else if (unit.startsWith('year') || unit.startsWith('ann')) {
+			const origDay = r.getDate();
+			r.setDate(1);
+			r.setFullYear(r.getFullYear() + n);
+			const last = new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate();
+			r.setDate(Math.min(origDay, last));
+		}
 		else if (unit.startsWith('week') || unit.startsWith('settim')) r.setDate(r.getDate() + 7 * n);
 		else if (unit.startsWith('hour') || unit.startsWith('or')) r.setHours(r.getHours() + n);
 		else r.setDate(r.getDate() + n);

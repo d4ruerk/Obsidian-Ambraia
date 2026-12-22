@@ -29,18 +29,25 @@ export function packVectors(d: VectorStoreData): PackedStore {
 	for (const [path, f] of Object.entries(d.files)) {
 		const q: string[] = [];
 		const sc: number[] = [];
+		let valid = true;
 		for (const v of f.vectors) {
-			if (!Array.isArray(v) || !v.length || v.some((x) => typeof x !== 'number' || !Number.isFinite(x))) continue;
+			if (!Array.isArray(v) || !v.length || v.some((x) => typeof x !== 'number' || !Number.isFinite(x))) {
+				valid = false;
+				break;
+			}
 			let max = 0;
 			for (const x of v) max = Math.max(max, Math.abs(x));
-			if (max === 0) continue; // discard zero-norm vectors (#125)
+			if (max === 0) {
+				valid = false;
+				break;
+			}
 			const scale = max / 127;
 			const bytes = new Int8Array(v.length);
 			for (let i = 0; i < v.length; i++) bytes[i] = Math.max(-127, Math.min(127, Math.round(v[i] / scale)));
 			q.push(b64(new Uint8Array(bytes.buffer)));
 			sc.push(Number(scale.toPrecision(6)));
 		}
-		if (q.length) files[path] = { mtime: f.mtime, q, s: sc };
+		if (valid && q.length) files[path] = { mtime: f.mtime, q, s: sc };
 	}
 	return { v: 2, model: d.model, files };
 }
@@ -63,18 +70,23 @@ export function unpackVectors(raw: unknown): VectorStoreData | null {
 	for (const [path, f] of Object.entries(r.files)) {
 		if (!f || typeof f !== 'object' || typeof f.mtime !== 'number' || !Array.isArray(f.q) || !Array.isArray(f.s) || f.q.length !== f.s.length) continue;
 		const vectors: number[][] = [];
+		let valid = true;
 		for (let i = 0; i < f.q.length; i++) {
 			const b = f.q[i];
 			const scale = f.s[i];
-			if (typeof b !== 'string' || typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) continue;
+			if (typeof b !== 'string' || typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) {
+				valid = false;
+				break;
+			}
 			try {
 				const bytes = new Int8Array(unb64(b).buffer);
 				vectors.push(Array.from(bytes, (x) => x * scale));
 			} catch {
-				/* corrupted base64 entry */
+				valid = false;
+				break;
 			}
 		}
-		if (vectors.length) files[path] = { mtime: f.mtime, vectors };
+		if (valid && vectors.length) files[path] = { mtime: f.mtime, vectors };
 	}
 	return { model: r.model, files };
 }

@@ -105,11 +105,12 @@ export class LiveServer {
 			const oldest = this.handled.values().next().value;
 			if (oldest !== undefined) this.handled.delete(oldest);
 		}
+		const wasRunning = this.running;
 		if (Date.now() - m.time * 1000 > MAX_AGE) return;
-		const w = this.watches().find((x) => x.topic === m.topic && x.rec.relay === relay.base);
+		const w = this.watches().find((x) => x.topic === m.topic && x.rec.relay.replace(/\/+$/, '') === relay.base);
 		if (!w) return;
 		const body = await relay.body(m);
-		if (!body) return;
+		if (!body || (wasRunning && !this.running)) return;
 		const secret = unb64u(w.rec.secret);
 		if (!secret) return;
 		const keys = liveKeys(secret);
@@ -126,14 +127,17 @@ export class LiveServer {
 		if (req.op === 'save' && profile) {
 			// one device applies a change: the others see the answer already given and stay quiet
 			await new Promise((r) => window.setTimeout(r, this.host.saveDelay?.() ?? 300 + Math.random() * 2500));
+			if (wasRunning && !this.running) return;
 			try {
 				const since = String(Math.floor(Date.now() / 1000) - 600);
 				if ((await relay.poll([req.replyTopic], since)).length) return;
 			} catch {
 				/* the relay is busy: answer anyway */
 			}
+			if (wasRunning && !this.running) return;
 		}
 		const answer = await this.decide(relay, rec, profile, req, m, secret);
+		if (wasRunning && !this.running) return;
 		await relay.publish(req.replyTopic, makeResponse(keys, profile && !('error' in answer && answer.error !== 'conflict') ? unb64u(profile.k1)! : null, req.nonce, answer));
 	}
 
@@ -169,6 +173,8 @@ export class LiveServer {
 		if (!already) this.store.recordGrant(rec.id, p.id, { n, at: m.time * 1000 });
 		const used = p.grants.length + (already ? 0 : 1);
 		const until = Math.min(Date.now() + SESSION, p.expires ?? Infinity, rec.expires ?? Infinity);
+		const skeyBytes = unb64u(rec.skey);
+		if (p.canEdit && !skeyBytes) return { error: 'corrupt' };
 		return {
 			note: {
 				title: rec.title,
@@ -178,7 +184,7 @@ export class LiveServer {
 				left: p.maxUses != null ? Math.max(0, p.maxUses - used) : null,
 				canEdit: p.canEdit,
 				profile: p.label,
-				session: p.canEdit ? makeSession(unb64u(rec.skey)!, p.id, n, until) : '',
+				session: p.canEdit ? makeSession(skeyBytes!, p.id, n, until) : '',
 				profiles: rec.profiles.map((x) => ({ label: x.label, password: x.password, canEdit: x.canEdit })),
 			},
 		};
@@ -186,12 +192,15 @@ export class LiveServer {
 
 	private async save(rec: ShareRecord, p: ShareProfile, req: OpenedRequest): Promise<LiveAnswer> {
 		if (!p.canEdit) return { error: 'readonly' };
-		const s = checkSession(unb64u(rec.skey)!, req.session);
+		const skeyBytes = unb64u(rec.skey);
+		const k1Bytes = unb64u(p.k1);
+		if (!skeyBytes || !k1Bytes) return { error: 'corrupt' };
+		const s = checkSession(skeyBytes, req.session);
 		if (!s || s.profile !== p.id) return { error: 'session' };
 		// a profile that expired or was revoked stops editing too (used-up openings do not)
 		const st = profileState(rec, p);
 		if (st && st !== 'exhausted') return { error: st };
-		const edit = openEdit(unb64u(p.k1)!, req);
+		const edit = openEdit(k1Bytes, req);
 		if (!edit) return { error: 'corrupt' };
 		if (new TextEncoder().encode(edit.text).length > MAX_LIVE_BYTES) return { error: 'too-large' };
 		const r = await this.host.applyEdit(rec.path, edit.base, edit.text);

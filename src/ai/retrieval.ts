@@ -282,9 +282,10 @@ export interface IndexOptions {
 }
 
 export function isExcluded(path: string, exclude: string[]): boolean {
+	const lp = path.toLowerCase();
 	return exclude.some((e) => {
-		const p = e.trim().replace(/^\/+|\/+$/g, '');
-		return p && (path === p || path.startsWith(p + '/'));
+		const p = e.trim().replace(/^\/+|\/+$/g, '').toLowerCase();
+		return p && (lp === p || lp.startsWith(p + '/'));
 	});
 }
 
@@ -307,34 +308,36 @@ export class VaultIndex {
 	}
 
 	files(): TFile[] {
-		const ex = this.opts().exclude;
+		const ex = [...this.opts().exclude, this.app.vault.configDir].filter(Boolean);
 		return this.app.vault.getMarkdownFiles().filter((f) => !isExcluded(f.path, ex));
 	}
 
 	async refresh(): Promise<void> {
-		if (!this.dirty) return;
-		if (this.refreshing) {
-			await this.refreshing;
-			if (!this.dirty) return;
-		}
-		this.refreshing = (async () => {
-			this.dirty = false;
-			const files = this.files();
-			const keep = new Set(files.map((f) => f.path));
-			for (const p of this.lex.paths()) if (!keep.has(p)) this.lex.remove(p);
-			for (const f of files) {
-				if (this.lex.has(f.path, f.stat.mtime, f.stat.size)) continue;
-				try {
-					this.lex.set(f.path, f.stat.mtime, await this.app.vault.cachedRead(f), f.stat.size);
-				} catch {
-					/* unreadable file */
-				}
+		while (this.refreshing || this.dirty) {
+			if (this.refreshing) {
+				await this.refreshing;
+				continue;
 			}
-		})();
-		try {
-			await this.refreshing;
-		} finally {
-			this.refreshing = null;
+			this.dirty = false;
+			const run = (async () => {
+				const files = this.files();
+				const keep = new Set(files.map((f) => f.path));
+				for (const p of this.lex.paths()) if (!keep.has(p)) this.lex.remove(p);
+				for (const f of files) {
+					if (this.lex.has(f.path, f.stat.mtime, f.stat.size)) continue;
+					try {
+						this.lex.set(f.path, f.stat.mtime, await this.app.vault.cachedRead(f), f.stat.size);
+					} catch {
+						/* unreadable file */
+					}
+				}
+			})();
+			this.refreshing = run;
+			try {
+				await run;
+			} finally {
+				if (this.refreshing === run) this.refreshing = null;
+			}
 		}
 	}
 
@@ -351,7 +354,13 @@ export function formatContext(hits: Hit[], maxChars = 12000): string {
 	for (const h of hits) {
 		const c = h.chunk;
 		const block = tx('<nota percorso="{0}"{1}>\n{2}\n</nota>\n\n', c.path.replace(/"/g, "'"), c.heading ? tx(' sezione="{0}"', c.heading.replace(/"/g, "'")) : '', esc(c.text));
-		if (out.length + block.length > maxChars) break;
+		if (out.length + block.length > maxChars) {
+			if (!out && block.length > maxChars) {
+				const budget = Math.max(200, maxChars - 120);
+				out = tx('<nota percorso="{0}"{1}>\n{2}\n</nota>\n\n', c.path.replace(/"/g, "'"), c.heading ? tx(' sezione="{0}"', c.heading.replace(/"/g, "'")) : '', esc(c.text.slice(0, budget)));
+			}
+			break;
+		}
 		out += block;
 	}
 	return out.trim();

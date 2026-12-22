@@ -199,10 +199,11 @@ function main() {
 			const pBar = $('div', 'profile-bar');
 			const pLabel = $('span', 'profile-label', IT ? 'Profilo:' : 'Profile:');
 			pBar.append(pLabel);
-			for (const p of note.profiles) {
-				const isCurrent = p.label === note.profile;
+			note.profiles.forEach((p, idx) => {
+				const isCurrent = p.label === note.profile && p.canEdit === note.canEdit && note.profiles!.filter((x) => x.label === note.profile).length === 1;
 				const btn = $('button', 'profile-chip' + (isCurrent ? ' is-active' : ''), p.label + (p.password ? ' 🔒' : ''));
 				btn.type = 'button';
+				btn.dataset.profileIdx = String(idx);
 				btn.onclick = () => {
 					if (isCurrent) return;
 					if (p.password) {
@@ -212,7 +213,7 @@ function main() {
 					}
 				};
 				pBar.append(btn);
-			}
+			});
 			out.append(pBar);
 		}
 
@@ -291,9 +292,11 @@ function main() {
 			} catch (e) {
 				const code: ShareFailure = e instanceof ShareError ? e.code : 'offline';
 				if (e instanceof ConflictError) {
+					if (!editing) setEditing(true);
 					base = e.current;
 					area.value = e.current;
 					pending = null;
+					dirty = false;
 					body.querySelectorAll('.yours, .yours-label').forEach((x) => x.remove());
 					const yours = $('textarea', 'editor yours');
 					yours.readOnly = true;

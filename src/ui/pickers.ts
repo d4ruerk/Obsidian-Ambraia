@@ -310,9 +310,15 @@ export class BannerPicker extends Modal {
 			b.createDiv({ cls: 'ambraia-picker-label', text: tx('Colori') });
 			const g = b.createDiv('ambraia-cover-grid');
 			GRADIENTS.forEach((css, i) => {
-				const c = g.createDiv({ cls: 'ambraia-cover-swatch', attr: { role: 'button', tabindex: '0' } });
+				const c = g.createDiv({ cls: 'ambraia-cover-swatch', attr: { role: 'button', tabindex: '0', 'aria-label': tx('Gradiente {0}', i + 1) } });
 				c.setCssStyles({ background: css });
 				c.onclick = () => this.pick(`gradient:${i}`);
+				c.addEventListener('keydown', (e) => {
+					if (e.key === 'Enter' || e.key === ' ') {
+						e.preventDefault();
+						this.pick(`gradient:${i}`);
+					}
+				});
 			});
 		} else if (this.tab === 'link') {
 			const input = b.createEl('input', { type: 'url', cls: 'ambraia-picker-search', attr: { placeholder: tx('Incolla il link di un’immagine (https://…)') } });
@@ -403,10 +409,12 @@ export async function optimizeImage(f: Blob, name: string): Promise<{ data: Arra
 		bmp.close?.();
 		const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/webp', ext === 'png' ? 0.92 : 0.85));
 		if (!blob || blob.type !== 'image/webp' || blob.size > raw.byteLength * 0.85) {
-			// iOS WKWebView fallback when WebP canvas encoding is unsupported (#325)
-			const jpg = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.85));
-			if (jpg && jpg.type === 'image/jpeg' && jpg.size < raw.byteLength * 0.8) {
-				return { data: await jpg.arrayBuffer(), ext: 'jpg' };
+			// iOS WKWebView fallback when WebP canvas encoding is unsupported (#325); never drop PNG alpha
+			if (ext !== 'png') {
+				const jpg = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.85));
+				if (jpg && jpg.type === 'image/jpeg' && jpg.size < raw.byteLength * 0.8) {
+					return { data: await jpg.arrayBuffer(), ext: 'jpg' };
+				}
 			}
 			return { data: raw, ext };
 		}

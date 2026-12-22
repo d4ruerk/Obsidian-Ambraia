@@ -1,4 +1,4 @@
-import { compare, FormulaError, run, toStr, Value } from './formula';
+import { compare, compile, evaluate, FormulaError, run, toStr, truthy, Value } from './formula';
 import { tx } from '../i18n';
 
 export type ViewType = 'table' | 'board' | 'list' | 'gallery' | 'calendar';
@@ -129,7 +129,8 @@ export function serializeConfig(c: DbConfig): Record<string, unknown> {
 	o.source = c.source;
 	o.view = c.view;
 	o.columns = c.columns;
-	const types = Object.fromEntries(Object.entries(c.types).filter(([k, v]) => v !== 'formula' && v !== 'text' && c.columns.includes(k)));
+	const keepTypeKey = (k: string) => c.columns.includes(k) || k === c.dateField || k === c.groupBy;
+	const types = Object.fromEntries(Object.entries(c.types).filter(([k, v]) => v !== 'formula' && keepTypeKey(k)));
 	if (Object.keys(types).length) o.types = types;
 	if (Object.keys(c.formulas).length) o.formulas = c.formulas;
 	if (c.groupBy) o.groupBy = c.groupBy;
@@ -181,18 +182,23 @@ export class FormulaCtx {
 	constructor(private cfg: DbConfig) {}
 
 	value(r: Row, col: string, depth = 0, visiting = new Set<string>()): Value {
-		const f = Object.prototype.hasOwnProperty.call(this.cfg.formulas, col) ? this.cfg.formulas[col] : undefined;
+		let fKey = Object.prototype.hasOwnProperty.call(this.cfg.formulas, col) ? col : undefined;
+		if (!fKey) {
+			const low = col.toLowerCase();
+			fKey = Object.keys(this.cfg.formulas).find((k) => k.toLowerCase() === low);
+		}
+		const f = fKey ? this.cfg.formulas[fKey] : undefined;
 		if (typeof f === 'string') {
 			if (depth > 8) return null;
-			if (visiting.has(col)) return null;
-			visiting.add(col);
+			if (visiting.has(fKey!)) return null;
+			visiting.add(fKey!);
 			try {
 				return run(f, (name) => this.value(r, name, depth + 1, visiting));
 			} catch (e) {
-				this.errors.set(col, e instanceof FormulaError ? e.message : String(e));
+				this.errors.set(fKey!, e instanceof FormulaError ? e.message : String(e));
 				return null;
 			} finally {
-				visiting.delete(col);
+				visiting.delete(fKey!);
 			}
 		}
 		return rawValue(r, col);
@@ -210,10 +216,10 @@ export function applyQuery(rows: Row[], cfg: DbConfig, search = ''): QueryResult
 	let error: string | undefined;
 	if (cfg.filter) {
 		try {
-			run(cfg.filter, () => null); // syntax check once
+			const ast = compile(cfg.filter);
 			out = out.filter((r) => {
 				try {
-					return !!truthyResult(run(cfg.filter!, (n) => ctx.value(r, n)));
+					return truthy(evaluate(ast, (n) => ctx.value(r, n)));
 				} catch {
 					return false;
 				}
@@ -245,12 +251,6 @@ export function applyQuery(rows: Row[], cfg: DbConfig, search = ''): QueryResult
 	}
 	for (const [col, msg] of ctx.errors) error = error ?? tx('Formula "{0}": {1}', col, msg);
 	return { rows: out, error };
-}
-
-function truthyResult(v: Value): boolean {
-	if (Array.isArray(v)) return v.length > 0;
-	if (typeof v === 'string') return v !== '';
-	return !!v;
 }
 
 export function parseSort(s?: string): { field: string; desc: boolean } | null {

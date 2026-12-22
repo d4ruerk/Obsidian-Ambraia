@@ -74,9 +74,9 @@ export class SlashSuggest extends EditorSuggest<SlashItem> {
 		this.itemsLang = lang;
 		this.items = this.buildItems();
 		this.setInstructions([
-			{ command: '↑↓', purpose: 'scegli' },
-			{ command: '↵', purpose: 'inserisci' },
-			{ command: 'esc', purpose: 'chiudi' },
+			{ command: '↑↓', purpose: tx('scegli') },
+			{ command: '↵', purpose: tx('inserisci') },
+			{ command: 'esc', purpose: tx('chiudi') },
 		]);
 	}
 
@@ -128,13 +128,14 @@ export class SlashSuggest extends EditorSuggest<SlashItem> {
 		ed.replaceRange('', ctx.start, ctx.end);
 		ed.setCursor(ctx.start);
 		this.close();
+		const modalIds = new Set(['page', 'template', 'image-link', 'video', 'emoji', 'due', 'ai-ask', 'ai-prompt']);
 		try {
 			const r = it.run(ed, { file: ctx.file, line: ctx.start.line });
 			if (r instanceof Promise) r.catch((e) => new Notice(tx('Ambraia: ') + (e instanceof Error ? e.message : String(e))));
 		} catch (e) {
 			new Notice(tx('Ambraia: ') + (e instanceof Error ? e.message : String(e)));
 		}
-		ed.focus();
+		if (!modalIds.has(it.id)) ed.focus();
 	}
 
 	private buildItems(): SlashItem[] {
@@ -231,15 +232,21 @@ export class SlashSuggest extends EditorSuggest<SlashItem> {
 		});
 
 		add(tx('Media'), 'image', tx('Immagine'), tx('Carica un’immagine dal computer'), 'image', tx('image immagine foto picture upload'), (ed, c) => {
-			const input = createEl('input');
-			input.type = 'file';
-			input.accept = 'image/*';
+			const input = activeDocument.body.createEl('input', { attr: { type: 'file', accept: 'image/*', style: 'display:none' } });
 			const pos = ed.getCursor();
+			const cleanup = () => input.remove();
+			input.addEventListener('cancel', cleanup);
 			input.onchange = async () => {
-				const file = input.files?.[0];
-				if (!file) return;
-				const saved = await saveAttachment(this.app, file, c.file?.path ?? '', this.plugin.settings.optimizeImages);
-				ed.replaceRange('!' + this.app.fileManager.generateMarkdownLink(saved, c.file?.path ?? '').replace(/^!/, ''), pos);
+				try {
+					const file = input.files?.[0];
+					if (!file) return;
+					const saved = await saveAttachment(this.app, file, c.file?.path ?? '', this.plugin.settings.optimizeImages);
+					ed.replaceRange('!' + this.app.fileManager.generateMarkdownLink(saved, c.file?.path ?? '').replace(/^!/, ''), pos);
+				} catch (e) {
+					new Notice(tx('Caricamento non riuscito: ') + (e instanceof Error ? e.message : String(e)));
+				} finally {
+					cleanup();
+				}
 			};
 			input.click();
 		});
