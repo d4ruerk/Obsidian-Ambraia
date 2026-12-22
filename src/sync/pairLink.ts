@@ -105,7 +105,7 @@ async function defaultRelayHttp(url: string, method: string, body?: string, thro
 			method,
 			...(body !== undefined ? { body } : {}),
 			headers: {
-				'User-Agent': 'Ambraia/1.1.4 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
+				'User-Agent': 'Ambraia/1.1.5 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
 				'X-Firebase': 'no',
 				'X-UnifiedPush': '0',
 			},
@@ -428,7 +428,7 @@ export class PairLinkSession {
 						if (attempt < 2) await new Promise((r) => window.setTimeout(r, 350 * (attempt + 1)));
 					}
 				}
-				if (!delivered) throw lastErr ?? new Error('grant-post-failed');
+				if (!delivered) throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? 'grant-post-failed'));
 				this.consumed = true;
 				this.stopPolling();
 			} finally {

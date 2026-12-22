@@ -17,7 +17,7 @@ const OPTIMIZABLE_EXT = new Set(['png', 'jpg', 'jpeg', 'bmp', 'tif', 'tiff', 'we
 function supportsCanvasMime(mime: string): boolean {
 	if (typeof document === 'undefined') return false;
 	try {
-		const c = document.createElement('canvas');
+		const c = createEl('canvas');
 		c.width = 2;
 		c.height = 2;
 		return c.toDataURL(mime).startsWith(`data:${mime}`);
@@ -68,7 +68,7 @@ export async function optimizeImageBuffer(
 			w = Math.max(1, Math.round(w * scale));
 			h = Math.max(1, Math.round(h * scale));
 		}
-		const canvas = document.createElement('canvas');
+		const canvas = createEl('canvas');
 		canvas.width = w;
 		canvas.height = h;
 		const ctx = canvas.getContext('2d');

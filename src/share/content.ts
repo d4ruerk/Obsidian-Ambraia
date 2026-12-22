@@ -11,7 +11,7 @@ export function shareableMarkdown(md: string): string {
 	s = s.replace(/^---\r?\n[\s\S]*?\r?\n(---|\.\.\.)[ \t]*(\r?\n|$)/, '');
 	// Protect fenced/inline code before stripping Obsidian comments (M8/#156)
 	const held: string[] = [];
-	const hold = (m: string) => `\u0000CODE${held.push(m) - 1}\u0000`;
+	const hold = (m: string) => `@@AMBRAIA_CODE_HOLD_${held.push(m) - 1}@@`;
 	s = s.replace(/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\2[ \t]*(?=\n|$)/g, hold);
 	s = s.replace(/(`+)[^`\n]*?\1/g, hold);
 	// Obsidian comments, inline and as blocks
@@ -24,7 +24,7 @@ export function shareableMarkdown(md: string): string {
 	s = s.replace(/!\[([^\]]*)\]\((?!https?:)[^)]*\)/g, (_m, alt: string) => (alt ? `*(${alt})*` : ''));
 	// block ids (^abc123) are private anchors
 	s = s.replace(/[ \t]\^[A-Za-z0-9-]+[ \t]*$/gm, '');
-	s = s.replace(/\u0000CODE(\d+)\u0000/g, (_m, i: string) => held[Number(i)]);
+	s = s.replace(/@@AMBRAIA_CODE_HOLD_(\d+)@@/g, (_m, i: string) => held[Number(i)]);
 	return s.replace(/\n{4,}/g, '\n\n\n').trim() + '\n';
 }
 

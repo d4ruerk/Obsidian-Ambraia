@@ -173,7 +173,7 @@ export interface RemoteOptions {
 export function makeRemote(http: HttpFn, c: Credentials, o: RemoteOptions): { remote: Remote; tokens: TokenManager | null } {
 	if (c.provider === 'mega' || c.provider === 'proton') {
 		if (!o.localBase) throw new AuthError('no-folder');
-		const keep = [KEYFILE_V2, KEYFILE_V1, '.ambraia', o.configDir || '.obsidian'];
+		const keep = [KEYFILE_V2, KEYFILE_V1, '.ambraia', ...(o.configDir ? [o.configDir] : [])];
 		const l = new LocalFolder(o.localBase, o.folder, keep) as Remote;
 		l.account = async () => o.localBase!;
 		return { remote: l, tokens: null };

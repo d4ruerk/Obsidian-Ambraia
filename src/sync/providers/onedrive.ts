@@ -271,7 +271,7 @@ export class OneDrive implements RemoteAPI {
 						}
 					}
 				}
-				if (!uploaded) throw chunkErr ?? new Error('OneDrive chunk upload failed');
+				if (!uploaded) throw chunkErr instanceof Error ? chunkErr : new Error(String(chunkErr ?? 'OneDrive chunk upload failed'));
 				if (end > o) o = end;
 			}
 			return res!.json as Item;

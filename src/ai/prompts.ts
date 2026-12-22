@@ -98,8 +98,9 @@ export async function loadCustomPrompts(app: App, folder: string): Promise<AiAct
  *  {data} → today's date
  */
 export async function expandTemplate(app: App, tpl: string, selection: string, active: TFile | null, exclude: string[] = []): Promise<string> {
+	const cfgDir = (app.vault.configDir || '').replace(/\/+$/, '');
 	const excluded = (p: string) =>
-		p.startsWith('.obsidian/') ||
+		(!!cfgDir && (p === cfgDir || p.startsWith(cfgDir + '/'))) ||
 		exclude.some((e) => {
 			const x = e.replace(/^\/+|\/+$/g, '').toLowerCase();
 			const pl = p.toLowerCase();

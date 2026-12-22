@@ -216,7 +216,7 @@ export class PCloud implements RemoteAPI {
 				lastErr = e;
 			}
 		}
-		throw lastErr ?? new NetworkError('pCloud: all download mirrors failed');
+		throw lastErr instanceof Error ? lastErr : lastErr ? new Error(String(lastErr)) : new NetworkError('pCloud: all download mirrors failed');
 	}
 
 	async account(): Promise<string> {

@@ -258,7 +258,6 @@ function validIntroShape(i: unknown, depth = 0): i is DeviceIntro {
 }
 
 const RECORD = OPAQUE;
-const STALE_LIST = 60 * 24 * 3600_000;
 
 export class DeviceRegistry {
 	private root: RemoteFile | null = null;

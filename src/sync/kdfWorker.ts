@@ -31,9 +31,9 @@ export async function deriveArgon2id(passwordBytes: Uint8Array, salt: Uint8Array
 			const pwCopy = new Uint8Array(passwordBytes);
 			const saltCopy = new Uint8Array(salt);
 			const result = await new Promise<Uint8Array>((resolve, reject) => {
-				const timer = setTimeout(() => reject(new Error('KDF worker timeout')), 45_000);
+				const timer = window.setTimeout(() => reject(new Error('KDF worker timeout')), 45_000);
 				const done = (fn: () => void) => {
-					clearTimeout(timer);
+					window.clearTimeout(timer);
 					fn();
 				};
 				worker!.onmessage = (ev: MessageEvent<{ id: number; ok: boolean; key?: Uint8Array; error?: string }>) => {

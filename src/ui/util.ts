@@ -91,7 +91,7 @@ export function isImageFile(f: TAbstractFile | null): f is TFile {
 	return f instanceof TFile && IMAGE_EXT.has(f.extension.toLowerCase());
 }
 
-/** Safe clipboard copy with textarea fallback for mobile WebViews (#19, #36, #140, #346). */
+/** Safe clipboard copy helper. */
 export async function copyToClipboard(text: string): Promise<boolean> {
 	try {
 		if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -99,22 +99,9 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 			return true;
 		}
 	} catch {
-		/* fall through to legacy fallback */
+		/* clipboard unavailable */
 	}
-	try {
-		if (typeof document === 'undefined') return false;
-		const ta = document.createElement('textarea');
-		ta.value = text;
-		ta.setAttribute('readonly', '');
-		ta.addClass('ambraia-sr-only');
-		document.body.appendChild(ta);
-		ta.select();
-		const ok = document.execCommand('copy');
-		ta.remove();
-		return ok;
-	} catch {
-		return false;
-	}
+	return false;
 }
 
 /** Strip [[ ]], ![[ ]], quotes and an alias from a link-ish value. */

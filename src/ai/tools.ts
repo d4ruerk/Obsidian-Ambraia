@@ -36,7 +36,8 @@ const MAX_READ = 14000;
 
 function isPathAllowed(plugin: AmbraiaPlugin, path: string, ctx?: ToolContext): boolean {
 	const p = normalizePath(path);
-	if (!p || p === '.obsidian' || p.startsWith('.obsidian/')) return false;
+	const cfg = (plugin.app.vault.configDir || '').replace(/\/+$/, '');
+	if (!p || (!!cfg && (p === cfg || p.startsWith(cfg + '/')))) return false;
 	const ex = plugin.ai.excludedFolders();
 	if (ex.some((e) => {
 		const x = e.replace(/^\/+|\/+$/g, '').toLowerCase();

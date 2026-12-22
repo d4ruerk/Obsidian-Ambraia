@@ -69,7 +69,9 @@ export function chunkNote(path: string, content: string, maxLen = 1200): Chunk[]
 	let fenceChar = '';
 	let fenceLen = 0;
 	let pos = 0;
-	for (const line of body.split(/(?<=\n)/)) {
+	const rawLines = body.split('\n');
+	for (let li = 0; li < rawLines.length; li++) {
+		const line = li < rawLines.length - 1 ? rawLines[li] + '\n' : rawLines[li];
 		const trimmed = line.trimStart();
 		const fmLine = /^(`{3,}|~{3,})/.exec(trimmed);
 		if (fmLine) {

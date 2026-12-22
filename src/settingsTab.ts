@@ -1485,12 +1485,13 @@ export function renderAiSettings(el: HTMLElement, plugin: AmbraiaPlugin, redraw:
 				t.inputEl.autocomplete = 'off';
 				// Never render existing secret keys in plaintext DOM value; save on commit (#165)
 				t.setPlaceholder(has ? '•••••••• (' + tx('Chiave API') + ')' : (p.needsKey ? tx('Chiave API') : tx('Chiave (facoltativa)')));
-				t.inputEl.addEventListener('change', async () => {
+				t.inputEl.addEventListener('change', () => {
 					const val = t.inputEl.value.trim();
 					if (!val) return;
-					await ai.setKey(p.id, val);
-					t.inputEl.value = '';
-					t.setPlaceholder('•••••••• (' + tx('Chiave API') + ')');
+					void ai.setKey(p.id, val).then(() => {
+						t.inputEl.value = '';
+						t.setPlaceholder('•••••••• (' + tx('Chiave API') + ')');
+					});
 				});
 			});
 		row.addText((t) =>

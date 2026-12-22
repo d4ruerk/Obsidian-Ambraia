@@ -19,13 +19,13 @@ export function supportsNativeJxl(): Promise<boolean> {
 			return;
 		}
 		const img = new Image();
-		const timer = setTimeout(() => resolve(false), 1500);
+		const timer = window.setTimeout(() => resolve(false), 1500);
 		img.onload = () => {
-			clearTimeout(timer);
+			window.clearTimeout(timer);
 			resolve(img.width > 0 && img.height > 0);
 		};
 		img.onerror = () => {
-			clearTimeout(timer);
+			window.clearTimeout(timer);
 			resolve(false);
 		};
 		img.src = JXL_1X1_DATA_URL;

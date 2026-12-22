@@ -29,7 +29,7 @@ export interface NumberedTaskMatch {
 
 const FORM_A_RE = /^(\s*)([-*+]\s+)(\[([ xX])\]\s+(\d{1,4})(?=\s|$))(.*)$/;
 const FORM_B_RE = /^(\s*)(\d{1,4})(\s+\[([ xX])\](?=\s|$))(.*)$/;
-const FORM_C_RE = /^(\s*)(\[(\d{1,4})\])(?!\s*[:(\[])(\s+)(.*)$/;
+const FORM_C_RE = /^(\s*)(\[(\d{1,4})\])(?!\s*[:([])(\s+)(.*)$/;
 
 export function parseNumberedTaskLine(line: string): NumberedTaskMatch | null {
 	let m = FORM_A_RE.exec(line);
@@ -200,13 +200,16 @@ class NumberedTaskWidget extends WidgetType {
 	}
 
 	toDOM(view: EditorView): HTMLElement {
-		const btn = document.createElement('button');
-		btn.type = 'button';
-		btn.className = `ambraia-numtask-badge${this.checked ? ' is-checked' : ''}`;
-		btn.setAttribute('role', 'checkbox');
-		btn.setAttribute('aria-checked', String(this.checked));
-		btn.setAttribute('aria-label', tx('Attività {0}: {1}', this.number, this.checked ? tx('completata') : tx('da fare')));
-		btn.textContent = this.checked ? `✓ ${this.number}` : String(this.number);
+		const btn = createEl('button', {
+			type: 'button',
+			cls: `ambraia-numtask-badge${this.checked ? ' is-checked' : ''}`,
+			text: this.checked ? `✓ ${this.number}` : String(this.number),
+			attr: {
+				role: 'checkbox',
+				'aria-checked': String(this.checked),
+				'aria-label': tx('Attività {0}: {1}', this.number, this.checked ? tx('completata') : tx('da fare')),
+			},
+		});
 		const toggle = () => {
 			const line = view.state.doc.lineAt(this.lineFrom);
 			const next = toggleNumberedTaskLine(line.text);
@@ -288,16 +291,19 @@ export function registerNumberedTasksPostProcessor(plugin: AmbraiaPlugin) {
 			const first = node.firstChild;
 			if (!first || first.nodeType !== Node.TEXT_NODE) return;
 			const raw = first.textContent ?? '';
-			const m = /^(\s*)(\[(\d{1,4})\])(?!\s*[:(\[])(\s+)/.exec(raw);
+			const m = /^(\s*)(\[(\d{1,4})\])(?!\s*[:([])(\s+)/.exec(raw);
 			if (!m) return;
 			const num = Number(m[3]);
-			const btn = document.createElement('button');
-			btn.type = 'button';
-			btn.className = 'ambraia-numtask-badge';
-			btn.setAttribute('role', 'checkbox');
-			btn.setAttribute('aria-checked', 'false');
-			btn.setAttribute('aria-label', tx('Attività {0}: {1}', num, tx('da fare')));
-			btn.textContent = String(num);
+			const btn = createEl('button', {
+				type: 'button',
+				cls: 'ambraia-numtask-badge',
+				text: String(num),
+				attr: {
+					role: 'checkbox',
+					'aria-checked': 'false',
+					'aria-label': tx('Attività {0}: {1}', num, tx('da fare')),
+				},
+			});
 			btn.onclick = async (e) => {
 				e.preventDefault();
 				e.stopPropagation();

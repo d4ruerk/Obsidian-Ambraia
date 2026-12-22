@@ -379,7 +379,8 @@ export class AiChatView extends ItemView {
 		for (const p of this.extraNotes) if (!paths.includes(p)) paths.push(p);
 		// [[links]] typed in the message are attached too
 		const excluded = this.plugin.ai.excludedFolders();
-		const isEx = (p: string) => p.startsWith('.obsidian/') || excluded.some((e) => {
+		const cfgDir = (this.app.vault.configDir || '').replace(/\/+$/, '');
+		const isEx = (p: string) => (!!cfgDir && (p === cfgDir || p.startsWith(cfgDir + '/'))) || excluded.some((e) => {
 			const x = e.replace(/^\/+|\/+$/g, '').toLowerCase();
 			const pl = p.toLowerCase();
 			return !!x && (pl === x || pl.startsWith(x + '/'));

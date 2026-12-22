@@ -1396,7 +1396,7 @@ body.theme-dark .ambraia-cal-event { background: #2a2a2a; }
 .is-mobile .ambraia-auth-actions button,
 .is-phone .ambraia-auth-actions button { flex: 1 1 0; min-height: 36px; }
 @media (prefers-reduced-motion: reduce) {
-	.ambraia-spin, .ambraia-ai-spin, .ambraia-pair-pulse, .ambraia-ai-thinking-live { animation: none !important; }
+	body .ambraia-spin, body .ambraia-ai-spin, body .ambraia-pair-pulse, body .ambraia-ai-thinking-live { animation: none; }
 }
 
 /* ---------- setup wizard */
@@ -2325,7 +2325,7 @@ body.ambraia-settings-hover .tooltip { display: none; }
 .ambraia-set-footer-link.ambraia-donate .ambraia-set-footer-link-icon { color: var(--color-red, #e5484d); }
 @media (max-width: 560px) { .ambraia-set-footer-links { margin-left: 0; } }
 .ambraia-set-reset { margin-top: 18px; }
-.ambraia-settings-status-link { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.ambraia-settings-status-link { cursor: pointer; border-bottom: 1px dotted currentColor; }
 .ambraia-sr-only { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
 /* ------------------------------------------------------------------ brand marks */
