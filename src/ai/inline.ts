@@ -193,7 +193,7 @@ export class AiActionModal extends Modal {
 			}
 		});
 		this.barEl = c.createDiv('ambraia-ai-inline-bar');
-		const first = await expandTemplate(this.app, this.action.prompt, this.target.text, this.file);
+		const first = await expandTemplate(this.app, this.action.prompt, this.target.text, this.file, this.plugin.ai.excludedFolders());
 		this.history = [{ role: 'user', content: first }];
 		await this.generate();
 	}

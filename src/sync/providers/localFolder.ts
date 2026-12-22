@@ -53,7 +53,9 @@ export class LocalFolder implements RemoteAPI {
 
 	async listFolders(parentPath = ''): Promise<string[]> {
 		const norm = parentPath.replace(/^\/+|\/+$/g, '');
+		if (norm.split('/').some((seg) => seg === '..')) return [];
 		const dirAbs = norm ? this.path.resolve(this.baseAbs, ...norm.split('/')) : this.baseAbs;
+		if (dirAbs !== this.baseAbs && !dirAbs.startsWith(this.baseAbs + this.path.sep)) return [];
 		try {
 			const entries = await this.fs.readdir(dirAbs, { withFileTypes: true });
 			return entries
@@ -202,7 +204,9 @@ export class LocalFolder implements RemoteAPI {
 		const p = this.abs(id);
 		if (!(await this.exists(p))) throw new HttpError(404, 'Item no longer exists');
 		await this.atomicWrite(p, data);
-		return this.info(p, prev?.parentId ?? null);
+		const updated = await this.info(p, prev?.parentId ?? null);
+		if (updated.id !== id) this.paths.delete(id);
+		return updated;
 	}
 
 	async move(id: string, name: string, newParentId: string): Promise<RemoteFile> {
@@ -226,7 +230,7 @@ export class LocalFolder implements RemoteAPI {
 		})();
 		if (shell?.trashItem) await shell.trashItem(p);
 		else {
-			const dir = this.path.join(this.rootAbs, TRASH, String(Date.now()));
+			const dir = this.path.join(this.rootAbs, TRASH, `${Date.now()}-${randomId(4)}`);
 			await this.fs.mkdir(dir, { recursive: true });
 			await this.fs.rename(p, this.path.join(dir, this.path.basename(p)));
 		}

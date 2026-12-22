@@ -1,6 +1,7 @@
 import { App, getAllTags, Menu, Notice, setIcon, TFile, TFolder } from 'obsidian';
 import type AmbraiaPlugin from '../main';
 import { availablePath, confirm, getIconFor, prompt, renderIcon, resolveBanner, sanitizeFileName } from '../ui/util';
+import { IMAGE_FILE_RE } from '../media/images';
 import { toStr, Value } from './formula';
 import {
 	applyQuery,
@@ -642,8 +643,12 @@ export class DbRenderer {
 				return;
 			}
 			case 'url': {
-				const s = toStr(v);
-				const a = el.createEl('a', { text: s.replace(/^https?:\/\/(www\.)?/, ''), href: s, cls: 'external-link' });
+				const s = toStr(v).trim();
+				if (!/^(https?:\/\/|mailto:)/i.test(s)) {
+					el.setText(s);
+					return;
+				}
+				const a = el.createEl('a', { text: s.replace(/^https?:\/\/(www\.)?/, ''), href: s, cls: 'external-link', attr: { rel: 'noopener noreferrer', target: '_blank' } });
 				a.onclick = (e) => e.stopPropagation();
 				return;
 			}
@@ -904,7 +909,7 @@ export class DbRenderer {
 	private firstImage(r: Row) {
 		const f = this.app.vault.getAbstractFileByPath(r.path);
 		if (!(f instanceof TFile)) return null;
-		const emb = this.app.metadataCache.getFileCache(f)?.embeds?.find((x) => /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(x.link));
+		const emb = this.app.metadataCache.getFileCache(f)?.embeds?.find((x) => IMAGE_FILE_RE.test(x.link.split(/[?#]/)[0]));
 		return emb ? resolveBanner(this.app, `[[${emb.link}]]`, r.path) : null;
 	}
 

@@ -331,9 +331,18 @@ export class BannerPicker extends Modal {
 			drop.onclick = () => file.click();
 			const upload = async (f: File | undefined | null) => {
 				if (!f) return;
+				if (!f.type.startsWith('image/') && !/\.(png|jpe?g|gif|webp|avif|jxl|bmp|svg|heic|heif|tiff?)$/i.test(f.name)) {
+					new Notice(tx('Seleziona un file immagine valido.'));
+					return;
+				}
+				if (f.size > 25 * 1024 * 1024) {
+					new Notice(tx('Immagine troppo grande (max 25 MB).'));
+					return;
+				}
 				try {
-					const dataUrl = await fileToDataUrl(f, f.name || 'image.png', this.optimize);
-					this.pick(dataUrl);
+					// Save uploaded cover as a vault attachment instead of bloating YAML frontmatter with base64 (#160)
+					const saved = await saveAttachment(this.app, f, this.sourcePath, this.optimize);
+					this.pick(this.linkTo(saved));
 				} catch (e) {
 					new Notice(tx('Caricamento non riuscito: ') + (e instanceof Error ? e.message : String(e)));
 				}
@@ -393,7 +402,14 @@ export async function optimizeImage(f: Blob, name: string): Promise<{ data: Arra
 		c.getContext('2d')?.drawImage(bmp, 0, 0, c.width, c.height);
 		bmp.close?.();
 		const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/webp', ext === 'png' ? 0.92 : 0.85));
-		if (!blob || blob.type !== 'image/webp' || blob.size > raw.byteLength * 0.85) return { data: raw, ext };
+		if (!blob || blob.type !== 'image/webp' || blob.size > raw.byteLength * 0.85) {
+			// iOS WKWebView fallback when WebP canvas encoding is unsupported (#325)
+			const jpg = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.85));
+			if (jpg && jpg.type === 'image/jpeg' && jpg.size < raw.byteLength * 0.8) {
+				return { data: await jpg.arrayBuffer(), ext: 'jpg' };
+			}
+			return { data: raw, ext };
+		}
 		return { data: await blob.arrayBuffer(), ext: 'webp' };
 	} catch {
 		return { data: raw, ext };

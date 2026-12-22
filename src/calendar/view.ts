@@ -48,6 +48,7 @@ export class CalendarView extends ItemView {
 	private pending = false;
 	private renderSeq = 0;
 	private drag: Drag | null = null;
+	private closePop: (() => void) | null = null;
 	index: CalendarIndex;
 
 	constructor(
@@ -125,6 +126,7 @@ export class CalendarView extends ItemView {
 
 	async onClose() {
 		if (this.timer) window.clearTimeout(this.timer);
+		this.closePop?.();
 	}
 
 	private visible(): boolean {
@@ -395,7 +397,14 @@ export class CalendarView extends ItemView {
 			if (d.from === key) return;
 			const fields = this.index.dateFields().map((f) => f.toLowerCase());
 			await this.app.fileManager.processFrontMatter(d.file, (fm: Record<string, unknown>) => {
-				for (const k of Object.keys(fm)) if (fields.includes(k.toLowerCase()) && String(fm[k]).startsWith(d.from)) fm[k] = key + String(fm[k]).slice(10);
+				for (const k of Object.keys(fm)) {
+					if (!fields.includes(k.toLowerCase())) continue;
+					const val = fm[k];
+					if (typeof val === 'string' && val.startsWith(d.from)) fm[k] = key + val.slice(10);
+					else if (Array.isArray(val) && typeof val[0] === 'string' && val[0].startsWith(d.from)) {
+						val[0] = key + val[0].slice(10);
+					}
+				}
 			});
 		}
 		new Notice(tx('Spostato a {0}', moment(key, 'YYYY-MM-DD').format(tx('dddd D MMMM'))));
@@ -406,6 +415,7 @@ export class CalendarView extends ItemView {
 	// ------------------------------------------------------------ keyboard
 
 	private onKey(e: KeyboardEvent) {
+		if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
 		const m = moment(this.selected, 'YYYY-MM-DD');
 		const step: Record<string, [number, 'day' | 'week' | 'month']> = {
 			ArrowLeft: [-1, 'day'],
@@ -483,7 +493,10 @@ export class CalendarView extends ItemView {
 			activeDocument.removeEventListener('mousedown', outside, true);
 			activeDocument.removeEventListener('pointerdown', outside, true);
 			activeDocument.removeEventListener('keydown', esc, true);
+			if (this.closePop === close) this.closePop = null;
 		};
+		this.closePop?.();
+		this.closePop = close;
 		const outside = (e: MouseEvent | PointerEvent) => {
 			if (!pop.contains(e.target as Node) && !anchor.contains(e.target as Node)) close();
 		};
@@ -587,7 +600,7 @@ export class CalendarView extends ItemView {
 	 * without creating a .md file.
 	 */
 	async addTask(key: string, text: string) {
-		if (!text.trim()) return;
+		if (!text.trim() || !this.plugin.calendarStore) return;
 		await this.plugin.calendarStore.addItem({
 			title: text.trim(),
 			kind: 'reminder',

@@ -1,4 +1,5 @@
 /** Pure text transformations used by the selection toolbar, slash menu and image tools. */
+import { IMAGE_EXT_RE_SOURCE } from '../media/images';
 
 export interface Change {
 	from: number;
@@ -195,7 +196,7 @@ export function stripFormatting(text: string): string {
 
 export type SelKind = 'image' | 'link' | 'url' | 'multiline' | 'text' | 'todo';
 
-export const IMAGE_EMBED_RE = /^!\[\[[^\]]+\.(png|jpe?g|gif|webp|svg|bmp|avif)(\|[^\]]*)?\]\]$|^!\[[^\]]*\]\([^)]+\)$/i;
+export const IMAGE_EMBED_RE = new RegExp(`^!\\[\\[[^\\]]+\\.(${IMAGE_EXT_RE_SOURCE})(\\|[^\\]]*)?\\]\\]$|^!\\[[^\\]]*\\]\\([^)]+\\)$`, 'i');
 export const WIKILINK_RE = /^\[\[([^\]|]+)(\|([^\]]+))?\]\]$/;
 export const MDLINK_RE = /^\[([^\]]+)\]\(([^)\s]+)\)$/;
 export const URL_RE = /^(https?:\/\/|www\.)[^\s<>"]+$/i;

@@ -57,7 +57,7 @@ export function authUrl(p: ProviderId, clientId: string, challenge: string, stat
 	if (p === 'gdrive')
 		return 'https://accounts.google.com/o/oauth2/v2/auth?' + q({ client_id: clientId, redirect_uri: redirect!, response_type: 'code', scope: 'https://www.googleapis.com/auth/drive.file', access_type: 'offline', prompt: 'consent', code_challenge: challenge, code_challenge_method: 'S256', state });
 	if (p === 'dropbox')
-		return 'https://www.dropbox.com/oauth2/authorize?' + q({ client_id: clientId, response_type: 'code', token_access_type: 'offline', code_challenge: challenge, code_challenge_method: 'S256' });
+		return 'https://www.dropbox.com/oauth2/authorize?' + q({ client_id: clientId, response_type: 'code', token_access_type: 'offline', code_challenge: challenge, code_challenge_method: 'S256', state });
 	if (p === 'onedrive')
 		return MS_BASE + 'authorize?' + q({ client_id: clientId, response_type: 'code', redirect_uri: redirect!, response_mode: 'query', scope: MS_SCOPE, code_challenge: challenge, code_challenge_method: 'S256', state, prompt: 'select_account' });
 	return 'https://my.pcloud.com/oauth2/authorize?' + q({ client_id: clientId, response_type: 'code', state });
@@ -164,6 +164,8 @@ export interface RemoteOptions {
 	folder: string;
 	/** MEGA / Proton Drive: the folder kept in sync by the desktop app */
 	localBase?: string;
+	/** Vault config folder name (kept visible on LocalFolder backends). */
+	configDir?: string;
 	/** Microsoft rotates refresh tokens: persist the new one */
 	onRotate?: (c: Credentials) => void;
 }
@@ -171,7 +173,8 @@ export interface RemoteOptions {
 export function makeRemote(http: HttpFn, c: Credentials, o: RemoteOptions): { remote: Remote; tokens: TokenManager | null } {
 	if (c.provider === 'mega' || c.provider === 'proton') {
 		if (!o.localBase) throw new AuthError('no-folder');
-		const l = new LocalFolder(o.localBase, o.folder, [KEYFILE_V2, KEYFILE_V1]) as Remote;
+		const keep = [KEYFILE_V2, KEYFILE_V1, '.ambraia', o.configDir || '.obsidian'];
+		const l = new LocalFolder(o.localBase, o.folder, keep) as Remote;
 		l.account = async () => o.localBase!;
 		return { remote: l, tokens: null };
 	}
@@ -206,6 +209,6 @@ export function makeRemote(http: HttpFn, c: Credentials, o: RemoteOptions): { re
 				? new Dropbox(http, tk, o.folder)
 				: c.provider === 'onedrive'
 					? new OneDrive(http, tk, o.folder)
-					: new PCloud(http, () => tokens.get(), c.host || 'api.pcloud.com', o.folder);
+					: new PCloud(http, tk, c.host || 'api.pcloud.com', o.folder);
 	return { remote, tokens };
 }

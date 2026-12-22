@@ -93,8 +93,16 @@ export interface AmbraiaSettings {
 	linkIcons: boolean;
 	/** Extra keyboard shortcuts inside the editor. */
 	shortcuts: boolean;
+	/** Show numbered clickable task checkboxes for [ ] 1, 1 [ ] and [1]. */
+	numberedTasks: boolean;
 	/** Images added through Ambraia are resized/re-encoded when that makes them smaller. */
 	optimizeImages: boolean;
+	/** Target format for image optimization ('webp' universal or 'jxl' with built-in compatibility renderer). */
+	imageFormat: 'webp' | 'jxl' | 'avif';
+	/** Automatically optimize new images pasted/dropped/created in the vault. */
+	autoOptimizeImages: boolean;
+	/** Internal schema version for one-time settings migrations. */
+	settingsSchemaVersion: number;
 	// Database
 	folderViews: Record<string, DbSavedConfig>;
 	// Sync
@@ -208,7 +216,11 @@ export const DEFAULT_SETTINGS: AmbraiaSettings = {
 	mentions: true,
 	linkIcons: true,
 	shortcuts: true,
+	numberedTasks: true,
 	optimizeImages: true,
+	imageFormat: 'webp',
+	autoOptimizeImages: false,
+	settingsSchemaVersion: 2,
 	folderViews: {},
 	syncTargets: [],
 	language: 'auto',

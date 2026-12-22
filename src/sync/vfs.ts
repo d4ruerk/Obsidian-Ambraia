@@ -196,12 +196,11 @@ export function applyVfsDeltas(
 		if (list.length < 2) continue;
 		const sorted = [...list].sort((a, b) => {
 			if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
-			if (a.contentSha256 && a.contentSha256 === b.contentSha256) return a.nodeId < b.nodeId ? -1 : 1;
 			if (a.clock !== b.clock) return b.clock - a.clock;
 			if (a.mtime !== b.mtime) return b.mtime - a.mtime;
-			return a.nodeId < b.nodeId ? -1 : 1;
+			return a.nodeId < b.nodeId ? -1 : a.nodeId > b.nodeId ? 1 : 0;
 		});
-		const canonical = sorted[0];
+		let canonical = sorted[0];
 		for (const dup of sorted.slice(1)) {
 			const sameContent =
 				canonical.kind === 'folder' && dup.kind === 'folder'
@@ -217,8 +216,9 @@ export function applyVfsDeltas(
 					clock: delClock,
 					deleteClock: delClock,
 					deleteWriter: keep.writer,
-					updatedAt: Date.now(),
+					updatedAt: Math.max(keep.updatedAt, drop.updatedAt),
 				};
+				canonical = keep;
 				collisions.push({ path, canonical: keep, duplicate: drop, sameContent: true });
 			} else {
 				collisions.push({ path, canonical, duplicate: dup, sameContent: false });
@@ -272,6 +272,7 @@ export function planBlobGc(
 	const liveBlobs = new Set<string>();
 	for (const n of Object.values(nodes)) {
 		if (!n.deleted && n.blobId) liveBlobs.add(n.blobId);
+		if (!n.deleted && n.parentBlobId) liveBlobs.add(n.parentBlobId);
 	}
 	const nextRetired: Record<string, { bucket: string; retiredAt: number }> = {};
 	const toDelete: Array<{ objectId: string; bucket: string }> = [];

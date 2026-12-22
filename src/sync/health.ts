@@ -36,6 +36,7 @@ export interface AlertOptions {
 export class Alerts {
 	private seen: Record<string, number> = {};
 	private open = new Map<string, Notice>();
+	private openTimers = new Map<string, number>();
 
 	constructor(
 		private app: App,
@@ -70,6 +71,15 @@ export class Alerts {
 		this.dismiss(key);
 		const n = new Notice('Ambraia: ' + msg, o.sticky ? 0 : 15000);
 		this.open.set(key, n);
+		if (!o.sticky) {
+			const prev = this.openTimers.get(key);
+			if (prev !== undefined) window.clearTimeout(prev);
+			const t = window.setTimeout(() => {
+				if (this.open.get(key) === n) this.open.delete(key);
+				this.openTimers.delete(key);
+			}, 15_500);
+			this.openTimers.set(key, t);
+		}
 		this.system(msg);
 		return true;
 	}
@@ -83,6 +93,11 @@ export class Alerts {
 
 	/** Hides an alert still on screen (e.g. "cloud full" once space is back). */
 	dismiss(key: string) {
+		const t = this.openTimers.get(key);
+		if (t !== undefined) {
+			window.clearTimeout(t);
+			this.openTimers.delete(key);
+		}
 		const n = this.open.get(key);
 		if (n) {
 			try {

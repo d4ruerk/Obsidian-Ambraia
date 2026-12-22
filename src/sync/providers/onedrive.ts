@@ -114,7 +114,9 @@ export class OneDrive implements RemoteAPI {
 		let parent = '';
 		let path = '';
 		let last: Item | null = null;
-		for (const seg of this.folder.split('/')) {
+		const segs = this.folder.split('/').map((s) => s.trim()).filter(Boolean);
+		if (!segs.length) throw new HttpError(400, 'OneDrive: empty folder path');
+		for (const seg of segs) {
 			path = path ? `${path}/${seg}` : seg;
 			last = (await this.item(path)) ?? (await this.mkdir(parent, seg));
 			parent = last.id;
@@ -173,10 +175,18 @@ export class OneDrive implements RemoteAPI {
 		}
 	}
 
+	private async ensureRootId(): Promise<string> {
+		if (this.rootId) return this.rootId;
+		const r = await this.findRoot();
+		if (!r) throw new HttpError(404, 'OneDrive: root folder not found');
+		return r.id;
+	}
+
 	private readonly feed: ChangeFeed = {
 		start: async () => {
 			try {
-				const { delta } = await this.pages(`${API}/items/${enc(this.rootId)}/delta?token=latest`);
+				const rootId = await this.ensureRootId();
+				const { delta } = await this.pages(`${API}/items/${enc(rootId)}/delta?token=latest`);
 				this.folderDelta = true;
 				return delta ?? '';
 			} catch (e) {
@@ -229,20 +239,55 @@ export class OneDrive implements RemoteAPI {
 		});
 		const uploadUrl = (s.json as { uploadUrl: string }).uploadUrl;
 		let res: HttpResponse | null = null;
-		for (let o = 0; o < data.byteLength; o += CHUNK) {
-			const end = Math.min(o + CHUNK, data.byteLength);
-			// the upload URL is pre-authenticated: never send the bearer token to it
-			res = await this.req({ url: uploadUrl, method: 'PUT', headers: { 'Content-Range': `bytes ${o}-${end - 1}/${data.byteLength}` }, contentType: 'application/octet-stream', body: data.slice(o, end) }, false);
+		try {
+			let o = 0;
+			while (o < data.byteLength) {
+				const end = Math.min(o + CHUNK, data.byteLength);
+				// the upload URL is pre-authenticated: never send the bearer token to it
+				let chunkErr: unknown;
+				let uploaded = false;
+				for (let attempt = 0; attempt < 3; attempt++) {
+					try {
+						res = await this.req({ url: uploadUrl, method: 'PUT', headers: { 'Content-Range': `bytes ${o}-${end - 1}/${data.byteLength}` }, contentType: 'application/octet-stream', body: data.slice(o, end) }, false);
+						uploaded = true;
+						break;
+					} catch (e) {
+						chunkErr = e;
+						if (e instanceof HttpError && e.status >= 400 && e.status < 500 && e.status !== 429) throw e;
+						// Query session status for nextExpectedRanges on retry (#65)
+						try {
+							const st = await this.req({ url: uploadUrl, method: 'GET' }, false);
+							const next = (st.json as { nextExpectedRanges?: string[] })?.nextExpectedRanges?.[0];
+							if (next) {
+								const parsed = Number(next.split('-')[0]);
+								if (Number.isFinite(parsed) && parsed > o && parsed <= data.byteLength) {
+									o = parsed;
+									uploaded = true;
+									break;
+								}
+							}
+						} catch {
+							/* retry same chunk */
+						}
+					}
+				}
+				if (!uploaded) throw chunkErr ?? new Error('OneDrive chunk upload failed');
+				if (end > o) o = end;
+			}
+			return res!.json as Item;
+		} catch (e) {
+			await this.req({ url: uploadUrl, method: 'DELETE' }, false).catch(() => undefined);
+			throw e;
 		}
-		return res!.json as Item;
 	}
 
 	async upload(name: string, parentId: string, data: ArrayBuffer): Promise<RemoteFile> {
 		return this.toRemote(await this.put(`items/${enc(parentId)}:/${enc(name)}:`, data, 'fail'));
 	}
 
-	async update(id: string, data: ArrayBuffer): Promise<RemoteFile> {
-		return this.toRemote(await this.put(`items/${enc(id)}`, data, 'replace', this.etags.get(id)));
+	async update(id: string, data: ArrayBuffer, prev?: RemoteFile): Promise<RemoteFile> {
+		const ifMatch = this.etags.get(id) ?? (prev?.rev && prev.rev.startsWith('"') ? prev.rev : undefined);
+		return this.toRemote(await this.put(`items/${enc(id)}`, data, 'replace', ifMatch));
 	}
 
 	async move(id: string, name: string, newParentId: string): Promise<RemoteFile> {
@@ -261,10 +306,18 @@ export class OneDrive implements RemoteAPI {
 	}
 
 	async download(id: string): Promise<ArrayBuffer> {
-		const i = await this.get<{ '@microsoft.graph.downloadUrl'?: string }>(`${API}/items/${enc(id)}?$select=id,@microsoft.graph.downloadUrl`);
-		const url = i['@microsoft.graph.downloadUrl'];
-		if (!url) throw new HttpError(404, 'OneDrive: no download URL');
-		return (await this.req({ url, method: 'GET' }, false)).arrayBuffer;
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const i = await this.get<{ '@microsoft.graph.downloadUrl'?: string }>(`${API}/items/${enc(id)}?$select=id,@microsoft.graph.downloadUrl`);
+			const url = i['@microsoft.graph.downloadUrl'];
+			if (!url) throw new HttpError(404, 'OneDrive: no download URL');
+			try {
+				return (await this.req({ url, method: 'GET' }, false)).arrayBuffer;
+			} catch (e) {
+				if (attempt === 0 && e instanceof HttpError && (e.status === 401 || e.status === 403)) continue;
+				throw e;
+			}
+		}
+		throw new HttpError(403, 'OneDrive: download URL expired');
 	}
 
 	async account(): Promise<string> {

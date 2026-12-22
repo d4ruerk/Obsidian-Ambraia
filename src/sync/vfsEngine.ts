@@ -237,18 +237,26 @@ export class VfsSyncEngine {
 			}
 		}
 
-		// 2. Fetch and apply unseen deltas
+		// 2. Fetch and apply unseen deltas (bounded parallel pool for near-real-time speed)
 		const newDeltaFiles = inv.deltas.filter((f) => !appliedSet.has(f.name));
 		const fetchedDeltas: VfsDelta[] = [];
-		for (const df of newDeltaFiles) {
-			try {
-				const d = await this.remote.readDelta(df);
-				fetchedDeltas.push(d);
-				appliedSet.add(df.name);
-			} catch (e) {
-				this.report.errors.push({ path: df.name, error: String((e as Error)?.message ?? e) });
+		const deltaPoolSize = Math.min(4, newDeltaFiles.length || 1);
+		let deltaIdx = 0;
+		const fetchWorker = async () => {
+			while (deltaIdx < newDeltaFiles.length) {
+				const df = newDeltaFiles[deltaIdx++];
+				try {
+					const d = await this.remote.readDelta(df);
+					fetchedDeltas.push(d);
+					appliedSet.add(df.name);
+				} catch (e) {
+					// Rethrow NetworkError/AuthError so we never run on partial VFS state (#214)
+					if (e instanceof NetworkError || e instanceof AuthError) throw e;
+					this.report.errors.push({ path: df.name, error: String((e as Error)?.message ?? e) });
+				}
 			}
-		}
+		};
+		await Promise.all(Array.from({ length: deltaPoolSize }, () => fetchWorker()));
 
 		// Disaster recovery if metadata was wiped but blobs exist
 		if (inv.snapshots.length === 0 && inv.deltas.length === 0 && inv.blobs.size > 0 && Object.keys(vfs.nodes).length === 0) {
@@ -283,7 +291,7 @@ export class VfsSyncEngine {
 				}
 			}
 		}
-		vfs.appliedDeltas = [...appliedSet].slice(-500);
+		vfs.appliedDeltas = [...appliedSet];
 
 		// 3. Apply pending local renames to VFS nodes
 		if (this.state.pendingRenames.length > 0) {
@@ -297,6 +305,12 @@ export class VfsSyncEngine {
 				const node = vfs.nodes[b.nodeId];
 				if (!node || node.deleted) continue;
 				if (!from || !to || this.local.isIgnored(to)) continue;
+				// Never silently overwrite an existing distinct live node at `to` (#216)
+				const occupied = Object.values(vfs.nodes).some((n) => !n.deleted && n.path === to && n.nodeId !== node.nodeId);
+				if (occupied) {
+					this.report.retry.push(to);
+					continue;
+				}
 				const now = Date.now();
 				const clk = this.nextClock(vfs);
 				const updated: VfsNode = {
@@ -339,12 +353,17 @@ export class VfsSyncEngine {
 			}
 		}
 
-		// 4. Build live remote path index & apply remote renames locally
+		// 4. Build live remote path index (deterministic winner on collision, #215) & apply remote renames locally
 		const remoteByPath = new Map<string, VfsNode>();
-		for (const n of Object.values(vfs.nodes)) {
-			if (!n.deleted && n.path && !unsafeName(n.path.split('/').pop() ?? '')) {
-				remoteByPath.set(n.path, n);
-			}
+		const liveNodes = Object.values(vfs.nodes).filter((n) => !n.deleted && n.path && !unsafeName(n.path.split('/').pop() ?? ''));
+		liveNodes.sort((a, b) => {
+			if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
+			if (a.clock !== b.clock) return b.clock - a.clock;
+			if (a.mtime !== b.mtime) return b.mtime - a.mtime;
+			return a.nodeId < b.nodeId ? -1 : a.nodeId > b.nodeId ? 1 : 0;
+		});
+		for (const n of liveNodes) {
+			if (!remoteByPath.has(n.path)) remoteByPath.set(n.path, n);
 		}
 
 		const localRenameMoves: Array<{ from: string; to: string; node: VfsNode }> = [];
@@ -367,6 +386,12 @@ export class VfsSyncEngine {
 				this.opts.onLocalWrite?.(m.from, '');
 				this.opts.onLocalWrite?.(m.to, m.node.contentSha256 ?? '');
 				await this.local.rename(m.from, m.to);
+				for (const k of Object.keys(this.state.base)) {
+					if (isUnder(k, m.from)) {
+						this.markBaseRollback(k);
+						this.markBaseRollback(m.to + k.slice(m.from.length));
+					}
+				}
 				this.moveBase(m.from, m.to);
 				this.ensureBaseAncestors(m.to, remoteByPath);
 			});
@@ -403,6 +428,7 @@ export class VfsSyncEngine {
 					this.opts.onLocalWrite?.(np, '');
 					await this.local.rename(p, np);
 				});
+				this.markBaseRollback(p);
 				delete this.state.base[p];
 				this.report.conflicts.push(np);
 				this.report.retry.push(np);
@@ -449,7 +475,7 @@ export class VfsSyncEngine {
 				continue;
 			}
 
-			const remoteChanged = !R || R.deleted || R.blobId !== B.blobId || R.contentSha256 !== B.sha256;
+			const remoteChanged = !R || R.deleted || R.nodeId !== B.nodeId || R.blobId !== B.blobId || R.contentSha256 !== B.sha256;
 			if (!localChanged && !remoteChanged) {
 				if (L && (B.mtime !== L.entry.mtime || B.size !== L.entry.size)) actions.push({ kind: 'touch-base', path: p, local: L });
 			} else if (localChanged && !remoteChanged) {
@@ -462,7 +488,8 @@ export class VfsSyncEngine {
 				if (!L && !R) actions.push({ kind: 'drop-base', path: p });
 				else if (L && !R) {
 					this.markBaseRollback(p);
-					delete this.state.base[p];
+					this.markBaseRollback(p);
+				delete this.state.base[p];
 					actions.push({ kind: 'upload-new', path: p, local: L });
 				} else if (!L && R) {
 					actions.push({ kind: 'download', path: p, node: R, local: null });
@@ -556,7 +583,7 @@ export class VfsSyncEngine {
 				ops: [...outbound.values()],
 			};
 			const df = await this.remote.writeDelta(this.deviceTag, delta);
-			vfs.appliedDeltas = [...new Set([...vfs.appliedDeltas, df.name])].slice(-500);
+			vfs.appliedDeltas = [...new Set([...vfs.appliedDeltas, df.name])];
 			wroteDelta = true;
 		}
 		wroteOrNoOutbound = true;
@@ -574,37 +601,48 @@ export class VfsSyncEngine {
 			this.baseRollback = null;
 		}
 
-		// 9. Compaction & 7-day safe Blob GC
+		// 9. Compaction & 7-day safe Blob GC (only leader runs compaction & GC, #202, #243)
 		const totalDeltas = inv.deltas.length + (wroteDelta ? 1 : 0);
-		if (shouldCompactDeltas(totalDeltas, this.opts.activeDevices ?? [], this.deviceId)) {
+		const isLeader = shouldCompactDeltas(totalDeltas, this.opts.activeDevices ?? [], this.deviceId, Date.now(), 40);
+		if (isLeader) {
 			try {
-				const allDeltaNames = [...inv.deltas.map((d) => d.name)];
+				// Only compact and delete deltas that were actually read & applied (#202)
+				const compactedFiles = inv.deltas.filter((d) => appliedSet.has(d.name));
+				const compactedNames = compactedFiles.map((d) => d.name);
 				const snap: VfsSnapshot = {
 					v: 2,
 					snapId: randomHex(16),
 					createdAt: Date.now(),
 					maxClock: vfs.clock,
 					nodes: vfs.nodes,
-					incorporatedDeltas: allDeltaNames,
+					incorporatedDeltas: compactedNames,
 				};
 				await this.remote.writeSnapshot(snap);
 				vfs.seenSnapId = snap.snapId;
-				for (const d of inv.deltas) await this.remote.deleteMetaFile(d.id).catch(() => undefined);
-				for (const s of inv.snapshots) await this.remote.deleteMetaFile(s.id).catch(() => undefined);
+				const compactedSet = new Set(compactedNames);
+				vfs.appliedDeltas = vfs.appliedDeltas.filter((n) => !compactedSet.has(n));
+				for (const d of compactedFiles) await this.remote.deleteMetaFile(d.id).catch(() => undefined);
+				// Keep the 2 most recent previous snapshots for offline devices (#243)
+				const oldSnaps = [...inv.snapshots].sort((a, b) => {
+					const ta = Date.parse(a.createdTime ?? a.modifiedTime ?? '') || 0;
+					const tb = Date.parse(b.createdTime ?? b.modifiedTime ?? '') || 0;
+					return tb - ta || (a.name < b.name ? 1 : -1);
+				});
+				for (const s of oldSnaps.slice(1)) await this.remote.deleteMetaFile(s.id).catch(() => undefined);
 			} catch (e) {
 				this.log(`Delta compaction deferred: ${(e as Error)?.message ?? e}`);
 			}
-		}
 
-		const gc = planBlobGc(
-			vfs.nodes,
-			[...inv.blobs.values()].map((b) => ({ objectId: b.objectId, bucket: b.bucket })),
-			vfs.retiredBlobs,
-		);
-		vfs.retiredBlobs = gc.nextRetired;
-		for (const g of gc.toDelete) {
-			const ref = inv.blobs.get(g.objectId);
-			if (ref) await this.remote.deleteBlobFile(ref.file.id).catch(() => undefined);
+			const gc = planBlobGc(
+				vfs.nodes,
+				[...inv.blobs.values()].map((b) => ({ objectId: b.objectId, bucket: b.bucket })),
+				vfs.retiredBlobs,
+			);
+			vfs.retiredBlobs = gc.nextRetired;
+			for (const g of gc.toDelete) {
+				const ref = inv.blobs.get(g.objectId);
+				if (ref) await this.remote.deleteBlobFile(ref.file.id).catch(() => undefined);
+			}
 		}
 
 		this.state.lastSync = Date.now();
@@ -657,10 +695,18 @@ export class VfsSyncEngine {
 				return;
 			}
 			case 'upload-new': {
+				if (!(await this.localStillMatches(a.path, a.local))) {
+					this.report.retry.push(a.path);
+					return;
+				}
 				const parent = parentOf(a.path);
 				if (parent) await this.ensureVfsFolder(parent, vfs, remoteByPath, outbound);
 				const data = await this.local.read(a.path);
 				const sha = await sha256Hex(data);
+				if (!(await this.localStillMatches(a.path, a.local))) {
+					this.report.retry.push(a.path);
+					return;
+				}
 				const st = await this.local.stat(a.path);
 				const nodeId = a.existingNode?.nodeId ?? newNodeId();
 				const mtime = st?.mtime ?? a.local.entry.mtime;
@@ -698,8 +744,16 @@ export class VfsSyncEngine {
 				return;
 			}
 			case 'upload-update': {
+				if (!(await this.localStillMatches(a.path, a.local))) {
+					this.report.retry.push(a.path);
+					return;
+				}
 				const data = await this.local.read(a.path);
 				const sha = await sha256Hex(data);
+				if (!(await this.localStillMatches(a.path, a.local))) {
+					this.report.retry.push(a.path);
+					return;
+				}
 				const st = await this.local.stat(a.path);
 				const mtime = st?.mtime ?? a.local.entry.mtime;
 				const { objectId, bucket } = await this.remote.uploadBlob(
@@ -844,7 +898,14 @@ export class VfsSyncEngine {
 		}
 
 		if (this.opts.conflictMode === 'copy') {
-			const cp = conflictCopyPath(a.path, a.node.writer, this.opts.conflictLabel ?? 'conflitto');
+			const baseCp = conflictCopyPath(a.path, a.node.writer, this.opts.conflictLabel ?? 'conflitto');
+			let cp = baseCp;
+			let suffix = 2;
+			while ((await this.local.stat(cp)) || remoteByPath.has(cp) || this.state.base[cp]) {
+				const bDot = baseCp.lastIndexOf('.');
+				cp = bDot > baseCp.lastIndexOf('/') ? `${baseCp.slice(0, bDot)} ${suffix}${baseCp.slice(bDot)}` : `${baseCp} ${suffix}`;
+				suffix++;
+			}
 			await this.vaultLock(async () => {
 				this.opts.onLocalWrite?.(cp, remoteSha);
 				await this.local.write(cp, remoteData);
@@ -906,14 +967,15 @@ export class VfsSyncEngine {
 		}
 
 		// Deterministic 3-way merge using parentBlobId!
+		// Compare real local/remote mtime (2000ms tolerance) instead of vfs.clock+1 which always favoured local (#2)
 		const B = this.state.base[a.path];
-		const localClock = vfs.clock + 1;
+		const mtimeDiff = a.local.entry.mtime - a.node.mtime;
 		const localNewer =
-			localClock !== a.node.clock
-				? localClock > a.node.clock
-				: a.local.entry.mtime !== a.node.mtime
-					? a.local.entry.mtime > a.node.mtime
-					: this.deviceId > a.node.writer;
+			Number.isFinite(mtimeDiff) && Math.abs(mtimeDiff) >= 2000
+				? mtimeDiff > 0
+				: localSha !== remoteSha
+					? this.deviceId > a.node.writer
+					: true;
 
 		let result: ArrayBuffer | null = null;
 		let clean = false;
@@ -932,8 +994,8 @@ export class VfsSyncEngine {
 					if (bt === null && (a.node.parentBlobId || B.blobId)) {
 						// Recover exact common ancestor from immutable parentBlobId on the cloud!
 						const ancId = a.node.parentBlobId ?? B.blobId!;
-						const ancBucket = B.bucket ?? (await this.remote.bucketForBlob(ancId));
 						try {
+							const ancBucket = B.bucket ?? (await this.remote.bucketForBlob(ancId));
 							const anc = await this.remote.downloadBlob(ancBucket, ancId);
 							bt = decodeText(anc.content);
 						} catch {

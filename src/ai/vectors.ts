@@ -30,34 +30,51 @@ export function packVectors(d: VectorStoreData): PackedStore {
 		const q: string[] = [];
 		const sc: number[] = [];
 		for (const v of f.vectors) {
+			if (!Array.isArray(v) || !v.length || v.some((x) => typeof x !== 'number' || !Number.isFinite(x))) continue;
 			let max = 0;
 			for (const x of v) max = Math.max(max, Math.abs(x));
-			const scale = max / 127 || 1;
+			if (max === 0) continue; // discard zero-norm vectors (#125)
+			const scale = max / 127;
 			const bytes = new Int8Array(v.length);
 			for (let i = 0; i < v.length; i++) bytes[i] = Math.max(-127, Math.min(127, Math.round(v[i] / scale)));
 			q.push(b64(new Uint8Array(bytes.buffer)));
 			sc.push(Number(scale.toPrecision(6)));
 		}
-		files[path] = { mtime: f.mtime, q, s: sc };
+		if (q.length) files[path] = { mtime: f.mtime, q, s: sc };
 	}
 	return { v: 2, model: d.model, files };
 }
 
-/** Accepts both the packed form and the plain JSON of older versions. */
+/** Accepts both the packed form and the plain JSON of older versions with schema validation (#104). */
 export function unpackVectors(raw: unknown): VectorStoreData | null {
 	if (!raw || typeof raw !== 'object') return null;
 	const r = raw as Partial<PackedStore> & Partial<VectorStoreData>;
-	if (r.v !== 2) return r.files && typeof r.model === 'string' ? (r as VectorStoreData) : null;
-	const files: VectorStoreData['files'] = {};
-	for (const [path, f] of Object.entries(r.files ?? {})) {
-		files[path] = {
-			mtime: f.mtime,
-			vectors: f.q.map((b, i) => {
-				const bytes = new Int8Array(unb64(b).buffer);
-				const scale = f.s[i] ?? 1;
-				return Array.from(bytes, (x) => x * scale);
-			}),
-		};
+	if (typeof r.model !== 'string' || !r.files || typeof r.files !== 'object') return null;
+	if (r.v !== 2) {
+		const files: VectorStoreData['files'] = {};
+		for (const [path, f] of Object.entries(r.files)) {
+			if (!f || typeof f !== 'object' || typeof f.mtime !== 'number' || !Array.isArray(f.vectors)) continue;
+			const vectors = f.vectors.filter((v): v is number[] => Array.isArray(v) && v.every((x) => typeof x === 'number' && Number.isFinite(x)));
+			if (vectors.length) files[path] = { mtime: f.mtime, vectors };
+		}
+		return { model: r.model, files };
 	}
-	return { model: r.model ?? '', files };
+	const files: VectorStoreData['files'] = {};
+	for (const [path, f] of Object.entries(r.files)) {
+		if (!f || typeof f !== 'object' || typeof f.mtime !== 'number' || !Array.isArray(f.q) || !Array.isArray(f.s) || f.q.length !== f.s.length) continue;
+		const vectors: number[][] = [];
+		for (let i = 0; i < f.q.length; i++) {
+			const b = f.q[i];
+			const scale = f.s[i];
+			if (typeof b !== 'string' || typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) continue;
+			try {
+				const bytes = new Int8Array(unb64(b).buffer);
+				vectors.push(Array.from(bytes, (x) => x * scale));
+			} catch {
+				/* corrupted base64 entry */
+			}
+		}
+		if (vectors.length) files[path] = { mtime: f.mtime, vectors };
+	}
+	return { model: r.model, files };
 }

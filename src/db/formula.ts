@@ -112,9 +112,29 @@ const PREC: Record<string, number> = {
 	'%': 7,
 };
 
+const MAX_DEPTH = 64;
+
 export function parse(src: string): Node {
-	const toks = tokenize(src).map((t) => (t.t === 'id' && own(WORD_OPS, t.v.toLowerCase()) ? ({ t: 'op', v: WORD_OPS[t.v.toLowerCase()] }) : t));
+	const rawToks = tokenize(src);
+	// Treat Italian 'e'/'o' as binary ops only when sitting between value tokens (#M3)
+	const isValEnd = (t: Tok | undefined) => !!t && (t.t === 'num' || t.t === 'str' || t.t === 'id' || (t.t === 'op' && (t.v === ')' || t.v === ']')));
+	const toks = rawToks.map((t, i) => {
+		if (t.t !== 'id') return t;
+		const low = t.v.toLowerCase();
+		if (low === 'and' || low === 'or' || low === 'not') return { t: 'op' as const, v: WORD_OPS[low] };
+		if ((low === 'e' || low === 'o') && isValEnd(rawToks[i - 1]) && rawToks[i + 1]?.t !== 'eof') {
+			return { t: 'op' as const, v: WORD_OPS[low] };
+		}
+		return t;
+	});
 	let p = 0;
+	let depth = 0;
+	const enter = () => {
+		if (++depth > MAX_DEPTH) throw new FormulaError(tx('Formula troppo nidificata'));
+	};
+	const leave = () => {
+		depth--;
+	};
 	const peek = () => toks[p];
 	const next = () => toks[p++];
 	const expect = (v: string) => {
@@ -127,71 +147,84 @@ export function parse(src: string): Node {
 	};
 
 	function primary(): Node {
-		const t = next();
-		if (t.t === 'num' || t.t === 'str') return { k: 'lit', v: t.v };
-		if (t.t === 'op') {
-			if (t.v === '(') {
-				const e = expr(0);
-				expect(')');
-				return e;
-			}
-			if (t.v === '[') {
-				const items: Node[] = [];
-				if (!isOp(']')) {
-					do items.push(expr(0));
-					while (isOp(',') && next());
+		enter();
+		try {
+			const t = next();
+			if (t.t === 'num' || t.t === 'str') return { k: 'lit', v: t.v };
+			if (t.t === 'op') {
+				if (t.v === '(') {
+					const e = expr(0);
+					expect(')');
+					return e;
 				}
-				expect(']');
-				return { k: 'list', items };
+				if (t.v === '[') {
+					const items: Node[] = [];
+					if (!isOp(']')) {
+						do items.push(expr(0));
+						while (isOp(',') && next());
+					}
+					expect(']');
+					return { k: 'list', items };
+				}
+				if (t.v === '-' || t.v === '!') return { k: 'un', op: t.v, a: expr(8) };
+				if (t.v === '+') return expr(8);
+				throw new FormulaError(tx('Simbolo inatteso "{0}"', t.v));
 			}
-			if (t.v === '-' || t.v === '!') return { k: 'un', op: t.v, a: expr(8) };
-			if (t.v === '+') return expr(8);
-			throw new FormulaError(tx('Simbolo inatteso "{0}"', t.v));
+			if (t.t === 'id') {
+				const low = t.v.toLowerCase();
+				if (low === 'true' || low === 'vero') return { k: 'lit', v: true };
+				if (low === 'false' || low === 'falso') return { k: 'lit', v: false };
+				if (low === 'null') return { k: 'lit', v: null };
+				if (isOp('(')) {
+					next();
+					const args: Node[] = [];
+					if (!isOp(')')) {
+						do args.push(expr(0));
+						while (isOp(',') && next());
+					}
+					expect(')');
+					if (low === 'prop') {
+						if (args.length !== 1 || args[0].k !== 'lit' || typeof args[0].v !== 'string')
+							throw new FormulaError(tx('prop() vuole il nome della proprietà tra virgolette'));
+						return { k: 'var', name: args[0].v };
+					}
+					if (low === 'if' && (args.length < 2 || args.length > 3)) {
+						throw new FormulaError(tx('if() richiede 2 o 3 argomenti'));
+					}
+					return { k: 'call', fn: low, args };
+				}
+				return { k: 'var', name: t.v };
+			}
+			throw new FormulaError(tx('Espressione incompleta'));
+		} finally {
+			leave();
 		}
-		if (t.t === 'id') {
-			const low = t.v.toLowerCase();
-			if (low === 'true' || low === 'vero') return { k: 'lit', v: true };
-			if (low === 'false' || low === 'falso') return { k: 'lit', v: false };
-			if (low === 'null') return { k: 'lit', v: null };
-			if (isOp('(')) {
-				next();
-				const args: Node[] = [];
-				if (!isOp(')')) {
-					do args.push(expr(0));
-					while (isOp(',') && next());
-				}
-				expect(')');
-				if (low === 'prop') {
-					if (args.length !== 1 || args[0].k !== 'lit' || typeof args[0].v !== 'string')
-						throw new FormulaError(tx('prop() vuole il nome della proprietà tra virgolette'));
-					return { k: 'var', name: args[0].v };
-				}
-				return { k: 'call', fn: low, args };
-			}
-			return { k: 'var', name: t.v };
-		}
-		throw new FormulaError(tx('Espressione incompleta'));
 	}
 
 	function expr(minPrec: number): Node {
-		let left = primary();
-		for (;;) {
-			const t = peek();
-			if (t.t !== 'op') break;
-			const prec = own(PREC, t.v) ? PREC[t.v] : undefined;
-			if (prec === undefined || prec <= minPrec) break;
-			next();
-			if (t.v === '?') {
-				const a = expr(0);
-				expect(':');
-				const b = expr(0);
-				left = { k: 'tern', c: left, a, b };
-			} else {
-				const right = expr(prec);
-				left = { k: 'bin', op: t.v, a: left, b: right };
+		enter();
+		try {
+			let left = primary();
+			for (;;) {
+				const t = peek();
+				if (t.t !== 'op') break;
+				const prec = own(PREC, t.v) ? PREC[t.v] : undefined;
+				if (prec === undefined || prec <= minPrec) break;
+				next();
+				if (t.v === '?') {
+					const a = expr(0);
+					expect(':');
+					const b = expr(0);
+					left = { k: 'tern', c: left, a, b };
+				} else {
+					const right = expr(prec);
+					left = { k: 'bin', op: t.v, a: left, b: right };
+				}
 			}
+			return left;
+		} finally {
+			leave();
 		}
-		return left;
 	}
 
 	const root = expr(0);
@@ -203,10 +236,17 @@ export function parse(src: string): Node {
 
 const DAY = 86400000;
 
+const utcDayMs = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+
 export function toDate(v: Value): Date | null {
-	if (v instanceof Date) return v;
-	if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) {
-		const d = new Date(v.length === 10 ? v + 'T00:00:00' : v);
+	if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v;
+	if (typeof v === 'string') {
+		const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(.*))?$/.exec(v.trim());
+		if (!m) return null;
+		const [y, mo, da] = [Number(m[1]), Number(m[2]), Number(m[3])];
+		const check = new Date(Date.UTC(y, mo - 1, da));
+		if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== da) return null;
+		const d = new Date(m[4] ? v.trim() : `${m[1]}-${m[2]}-${m[3]}T00:00:00`);
 		return Number.isNaN(d.getTime()) ? null : d;
 	}
 	return null;
@@ -291,7 +331,12 @@ const FNS: Record<string, Fn> = {
 	lower: (a) => toStr(a[0]).toLowerCase(),
 	upper: (a) => toStr(a[0]).toUpperCase(),
 	trim: (a) => toStr(a[0]).trim(),
-	replace: (a) => toStr(a[0]).split(toStr(a[1])).join(toStr(a[2])),
+	replace: (a) => {
+		const src = toStr(a[0]);
+		const search = toStr(a[1]);
+		const rep = toStr(a[2]);
+		return search === '' ? Array.from(src).join(rep) : src.split(search).join(rep);
+	},
 	slice: (a) => toStr(a[0]).slice(toNum(a[1]), a[2] === undefined ? undefined : toNum(a[2])),
 	contains: (a) => contains(a[0], a[1]),
 	startswith: (a) => toStr(a[0]).toLowerCase().startsWith(toStr(a[1]).toLowerCase()),
@@ -306,8 +351,14 @@ const FNS: Record<string, Fn> = {
 	abs: (a) => Math.abs(toNum(a[0])),
 	sqrt: (a) => Math.sqrt(toNum(a[0])),
 	pow: (a) => toNum(a[0]) ** toNum(a[1]),
-	min: (a) => Math.min(...a.flat().map(toNum)),
-	max: (a) => Math.max(...a.flat().map(toNum)),
+	min: (a) => {
+		const f = a.flat().map(toNum);
+		return f.length ? Math.min(...f) : null;
+	},
+	max: (a) => {
+		const f = a.flat().map(toNum);
+		return f.length ? Math.max(...f) : null;
+	},
 	sum: (a) => a.flat().reduce<number>((s, x) => s + toNum(x), 0),
 	avg: (a) => {
 		const f = a.flat();
@@ -343,72 +394,79 @@ const FNS: Record<string, Fn> = {
 		const y = toDate(a[1]);
 		if (!x || !y) return null;
 		const unit = toStr(a[2] ?? 'days').toLowerCase();
-		const ms = x.getTime() - y.getTime();
-		if (unit.startsWith('hour') || unit.startsWith('or')) return Math.trunc(ms / 3600000);
-		if (unit.startsWith('week') || unit.startsWith('settim')) return Math.trunc(ms / (7 * DAY));
+		if (unit.startsWith('hour') || unit.startsWith('or')) return Math.trunc((x.getTime() - y.getTime()) / 3600000);
+		const dayDiff = Math.round((utcDayMs(x) - utcDayMs(y)) / DAY);
+		if (unit.startsWith('week') || unit.startsWith('settim')) return Math.trunc(dayDiff / 7);
 		if (unit.startsWith('month') || unit.startsWith('mes'))
 			return (x.getFullYear() - y.getFullYear()) * 12 + (x.getMonth() - y.getMonth());
 		if (unit.startsWith('year') || unit.startsWith('ann')) return x.getFullYear() - y.getFullYear();
-		return Math.round(ms / DAY);
+		return dayDiff;
 	},
 	formatdate: (a) => {
 		const d = toDate(a[0]);
 		if (!d) return '';
 		const p = (n: number) => String(n).padStart(2, '0');
 		return toStr(a[1] ?? 'DD/MM/YYYY')
-			.replace('YYYY', String(d.getFullYear()))
-			.replace('MM', p(d.getMonth() + 1))
-			.replace('DD', p(d.getDate()))
-			.replace('HH', p(d.getHours()))
-			.replace('mm', p(d.getMinutes()));
+			.replace(/YYYY/g, String(d.getFullYear()))
+			.replace(/MM/g, p(d.getMonth() + 1))
+			.replace(/DD/g, p(d.getDate()))
+			.replace(/HH/g, p(d.getHours()))
+			.replace(/mm/g, p(d.getMinutes()));
 	},
 };
 
 export type Scope = (name: string) => Value;
 
-export function evaluate(node: Node, scope: Scope): Value {
+export function evaluate(node: Node, scope: Scope, depth = 0): Value {
+	if (depth > MAX_DEPTH) throw new FormulaError(tx('Formula troppo nidificata'));
+	const ev = (n: Node) => evaluate(n, scope, depth + 1);
 	switch (node.k) {
 		case 'lit':
 			return node.v;
 		case 'var':
 			return scope(node.name) ?? null;
 		case 'list':
-			return node.items.map((n) => evaluate(n, scope));
+			return node.items.map(ev);
 		case 'un': {
-			const v = evaluate(node.a, scope);
+			const v = ev(node.a);
 			return node.op === '-' ? -toNum(v) : !truthy(v);
 		}
 		case 'tern':
-			return truthy(evaluate(node.c, scope)) ? evaluate(node.a, scope) : evaluate(node.b, scope);
+			return truthy(ev(node.c)) ? ev(node.a) : ev(node.b);
 		case 'call': {
 			const fn = own(FNS, node.fn) ? FNS[node.fn] : undefined;
 			if (!fn) throw new FormulaError(tx('Funzione sconosciuta: {0}()', node.fn));
 			if (node.fn === 'if') {
-				return truthy(evaluate(node.args[0], scope))
+				if (node.args.length < 2 || node.args.length > 3) throw new FormulaError(tx('if() richiede 2 o 3 argomenti'));
+				return truthy(ev(node.args[0]))
 					? node.args[1]
-						? evaluate(node.args[1], scope)
+						? ev(node.args[1])
 						: null
 					: node.args[2]
-						? evaluate(node.args[2], scope)
+						? ev(node.args[2])
 						: null;
 			}
-			return fn(node.args.map((n) => evaluate(n, scope)));
+			return fn(node.args.map(ev));
 		}
 		case 'bin': {
 			if (node.op === '&&') {
-				const a = evaluate(node.a, scope);
-				return truthy(a) ? truthy(evaluate(node.b, scope)) : false;
+				const a = ev(node.a);
+				return truthy(a) ? truthy(ev(node.b)) : false;
 			}
 			if (node.op === '||') {
-				const a = evaluate(node.a, scope);
-				return truthy(a) ? true : truthy(evaluate(node.b, scope));
+				const a = ev(node.a);
+				return truthy(a) ? true : truthy(ev(node.b));
 			}
-			const a = evaluate(node.a, scope);
-			const b = evaluate(node.b, scope);
+			const a = ev(node.a);
+			const b = ev(node.b);
 			switch (node.op) {
 				case '+': {
 					const da = toDate(a);
-					if (da && typeof b === 'number') return new Date(da.getTime() + b * DAY);
+					if (da && typeof b === 'number') {
+						const r = new Date(da);
+						r.setDate(r.getDate() + b);
+						return r;
+					}
 					if (typeof a === 'number' && typeof b === 'number') return a + b;
 					if ((typeof a === 'number' || a === null) && (typeof b === 'number' || b === null)) return toNum(a) + toNum(b);
 					if (typeof a === 'string' || typeof b === 'string') {
@@ -423,8 +481,12 @@ export function evaluate(node: Node, scope: Scope): Value {
 				case '-': {
 					const da = toDate(a);
 					const db = toDate(b);
-					if (da && db) return Math.round((da.getTime() - db.getTime()) / DAY);
-					if (da && typeof b === 'number') return new Date(da.getTime() - b * DAY);
+					if (da && db) return Math.round((utcDayMs(da) - utcDayMs(db)) / DAY);
+					if (da && typeof b === 'number') {
+						const r = new Date(da);
+						r.setDate(r.getDate() - b);
+						return r;
+					}
 					return toNum(a) - toNum(b);
 				}
 				case '*':

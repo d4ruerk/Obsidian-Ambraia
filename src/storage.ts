@@ -118,7 +118,7 @@ async function moveTree(a: DataAdapter, from: string, to: string, skip: (name: s
 	}
 	for (const d of folders) {
 		const name = d.split('/').pop() ?? '';
-		if (name) await moveTree(a, d, `${to}/${name}`);
+		if (name) await moveTree(a, d, `${to}/${name}`, skip);
 	}
 }
 
@@ -173,13 +173,28 @@ export async function dropBackup(app: App): Promise<void> {
 	}
 }
 
+function deepEqual(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
+	if (Array.isArray(a) !== Array.isArray(b)) return false;
+	if (Array.isArray(a) && Array.isArray(b)) {
+		return a.length === b.length && a.every((v, i) => deepEqual(v, b[i]));
+	}
+	const oa = a as Record<string, unknown>;
+	const ob = b as Record<string, unknown>;
+	const ka = Object.keys(oa);
+	const kb = Object.keys(ob);
+	if (ka.length !== kb.length) return false;
+	return ka.every((k) => Object.prototype.hasOwnProperty.call(ob, k) && deepEqual(oa[k], ob[k]));
+}
+
 /** Only the values that differ from the defaults are stored: data.json stays tiny and readable. */
 export function sparse<T extends object>(value: T, defaults: T): Partial<T> {
 	const out: Partial<T> = {};
 	for (const k of Object.keys(defaults) as (keyof T)[]) {
 		const v = value[k];
 		if (v === undefined) continue;
-		if (JSON.stringify(v) !== JSON.stringify(defaults[k])) out[k] = v;
+		if (!deepEqual(v, defaults[k])) out[k] = v;
 	}
 	return out;
 }

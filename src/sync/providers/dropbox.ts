@@ -33,7 +33,8 @@ export class Dropbox implements RemoteAPI {
 		private token: (force?: boolean) => Promise<string>,
 		folder: string,
 	) {
-		this.root = '/' + folder;
+		const norm = folder.split('/').map((s) => s.trim()).filter(Boolean).join('/');
+		this.root = norm ? '/' + norm : '';
 	}
 
 	private async call<T>(endpoint: string, arg: unknown, content?: { data?: ArrayBuffer; download?: boolean }): Promise<T | ArrayBuffer> {
@@ -116,8 +117,14 @@ export class Dropbox implements RemoteAPI {
 	async vaultFolders(): Promise<string[]> {
 		const parent = this.root.split('/').slice(0, -1).join('/');
 		try {
-			const r = await this.rpc<{ entries: Meta[] }>('files/list_folder', { path: parent, recursive: false, include_deleted: false, limit: 200 });
-			return (r.entries ?? []).filter((e) => e['.tag'] === 'folder').map((e) => `${parent}/${e.name}`.replace(/^\/+/, ''));
+			const entries: Meta[] = [];
+			let r = await this.rpc<{ entries: Meta[]; cursor?: string; has_more?: boolean }>('files/list_folder', { path: parent, recursive: false, include_deleted: false, limit: 200 });
+			entries.push(...(r.entries ?? []));
+			while (r.has_more && r.cursor) {
+				r = await this.rpc<{ entries: Meta[]; cursor?: string; has_more?: boolean }>('files/list_folder/continue', { cursor: r.cursor });
+				entries.push(...(r.entries ?? []));
+			}
+			return entries.filter((e) => e['.tag'] === 'folder').map((e) => `${parent}/${e.name}`.replace(/^\/+/, ''));
 		} catch {
 			return [];
 		}
@@ -127,8 +134,14 @@ export class Dropbox implements RemoteAPI {
 		const norm = parentPath.replace(/^\/+|\/+$/g, '');
 		const apiPath = norm ? '/' + norm : '';
 		try {
-			const r = await this.rpc<{ entries: Meta[] }>('files/list_folder', { path: apiPath, recursive: false, include_deleted: false, limit: 200 });
-			return (r.entries ?? [])
+			const entries: Meta[] = [];
+			let r = await this.rpc<{ entries: Meta[]; cursor?: string; has_more?: boolean }>('files/list_folder', { path: apiPath, recursive: false, include_deleted: false, limit: 200 });
+			entries.push(...(r.entries ?? []));
+			while (r.has_more && r.cursor) {
+				r = await this.rpc<{ entries: Meta[]; cursor?: string; has_more?: boolean }>('files/list_folder/continue', { cursor: r.cursor });
+				entries.push(...(r.entries ?? []));
+			}
+			return entries
 				.filter((e) => e['.tag'] === 'folder')
 				.map((e) => (norm ? `${norm}/${e.name}` : e.name))
 				.sort((a, b) => a.localeCompare(b));

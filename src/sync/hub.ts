@@ -32,22 +32,32 @@ export const makeTarget = (provider: ProviderId, folder = '', id = newTargetId()
 	sharedKey: true,
 });
 
-/** Anti-echo guard preventing vault write events from triggering ping-pong re-uploads. */
+/** Anti-echo guard preventing vault write events from triggering ping-pong re-uploads (per path & manager, #222). */
 export class WriteGuard {
-	private expected = new Map<string, { managerId: string; sha256: string; until: number }>();
+	private expected = new Map<string, Map<string, { sha256: string; until: number }>>();
 
 	expect(path: string, sha256: string, managerId: string, ttlMs = 5000) {
-		this.expected.set(path, { managerId, sha256, until: Date.now() + ttlMs });
+		const now = Date.now();
+		let byMgr = this.expected.get(path);
+		if (!byMgr) {
+			byMgr = new Map();
+			this.expected.set(path, byMgr);
+		}
+		for (const [id, entry] of byMgr) if (now > entry.until) byMgr.delete(id);
+		byMgr.set(managerId, { sha256, until: now + ttlMs });
 	}
 
 	inspect(path: string, managerId: string): { isEcho: boolean; sha256?: string } {
-		const e = this.expected.get(path);
+		const byMgr = this.expected.get(path);
+		if (!byMgr) return { isEcho: false };
+		const e = byMgr.get(managerId);
 		if (!e) return { isEcho: false };
 		if (Date.now() > e.until) {
-			this.expected.delete(path);
+			byMgr.delete(managerId);
+			if (byMgr.size === 0) this.expected.delete(path);
 			return { isEcho: false };
 		}
-		return { isEcho: e.managerId === managerId, sha256: e.sha256 };
+		return { isEcho: true, sha256: e.sha256 };
 	}
 }
 
@@ -223,6 +233,7 @@ export class SyncHub {
 		const wake = () => each((m) => m.wake());
 		p.registerDomEvent(window, 'focus', wake);
 		p.registerDomEvent(window, 'online', wake);
+		p.registerEvent(this.app.workspace.on('active-leaf-change', () => wake()));
 		p.registerDomEvent(document, 'visibilitychange', () => {
 			if (document.visibilityState === 'visible') wake();
 			else each((m) => m.flush());
@@ -233,26 +244,48 @@ export class SyncHub {
 		for (const m of this.managers) await m.unload();
 	}
 
+	private reconcileChain: Promise<void> = Promise.resolve();
 	/** Call after changing services, folders or shared sync options. */
 	settingsChanged() {
 		this.local.setOptions(this.localOptions());
-		void this.reconcile();
-		for (const m of this.managers) m.settingsChanged();
-		this.emit();
+		if (!this.ready) return;
+		const targets = this.settings.syncTargets;
+		const same =
+			targets.length === this.managers.length &&
+			targets.every((t) => this.managers.some((m) => m.id === t.id));
+		if (same) {
+			for (const t of targets) {
+				const m = this.get(t.id);
+				if (m) m.t = t;
+			}
+			for (const m of this.managers) m.settingsChanged();
+			this.emit();
+			return;
+		}
+		this.reconcileChain = this.reconcileChain
+			.then(() => this.reconcile())
+			.then(() => {
+				for (const m of this.managers) m.settingsChanged();
+				this.emit();
+			})
+			.catch(() => undefined);
 	}
 
 	/** Keeps the managers in line with settings.syncTargets (e.g. after loading settings again). */
 	private async reconcile() {
 		if (!this.ready) return;
 		const targets = this.settings.syncTargets;
+		const removed: SyncManager[] = [];
 		for (const m of [...this.managers]) {
 			const t = targets.find((x) => x.id === m.id);
 			if (t) m.t = t;
 			else {
 				this.managers.splice(this.managers.indexOf(m), 1);
 				m.stop('off');
+				removed.push(m);
 			}
 		}
+		for (const m of removed) await m.idle();
 		for (const t of targets) {
 			if (this.get(t.id)) continue;
 			const m = new SyncManager(this.app, this.plugin, this, t);
@@ -325,12 +358,13 @@ export class SyncHub {
 		if (!full && !hit.length) return;
 		this.tidied = true;
 		try {
-			const res = await tidyConflictCopies(this.local, full ? null : hit);
+			const res = await this.withVaultLock(() => tidyConflictCopies(this.local, full ? null : hit));
 			if (full) await this.dropLegacyTrash();
 			const changed = [...res.removed, ...res.updated];
 			if (!changed.length) return;
 			for (const m of this.managers) {
-				m.addLog('info', tx('Copie di conflitto rimosse: ne resta una sola versione per file ({0}).', res.removed.join(', ')));
+				const parts = [...res.removed, ...res.updated];
+				m.addLog('info', tx('Copie di conflitto rimosse: ne resta una sola versione per file ({0}).', parts.join(', ')));
 				m.markDirty(changed);
 			}
 		} catch {
@@ -367,6 +401,7 @@ export class SyncHub {
 	}
 
 	async idle() {
+		await this.reconcileChain;
 		for (const m of this.managers) await m.idle();
 	}
 
@@ -411,11 +446,22 @@ export class SyncHub {
 		return done;
 	}
 
-	/** Changes the shared master key on every service that uses it (checked on all of them first). */
+	/** Changes the shared master key on every service that uses it (checked on all of them first, rollback on partial error #223). */
 	async changeKey(m: SyncManager, current: string, next: string) {
 		const group = m.t.sharedKey ? [m, ...this.sharedPeers(m)] : [m];
 		for (const x of group) await x.verifyKey(current);
-		for (const x of group) await x.changeMasterKey(current, next);
+		const changed: SyncManager[] = [];
+		try {
+			for (const x of group) {
+				await x.changeMasterKey(current, next);
+				changed.push(x);
+			}
+		} catch (e) {
+			for (const x of changed) {
+				await x.changeMasterKey(next, current).catch(() => undefined);
+			}
+			throw e;
+		}
 	}
 
 	requestUnlock(m: SyncManager) {

@@ -220,10 +220,9 @@ export class ShareStore {
 			try {
 				await ensureStateDir(this.app);
 				const sealed = await sealWithKey(this.key(), [...this.records.values()], FILE);
-				const a = this.app.vault.adapter;
+				const a = this.app.vault.adapter as typeof this.app.vault.adapter & { rename(x: string, y: string): Promise<void> };
 				const tmp = this.path + '.tmp';
 				await a.write(tmp, JSON.stringify(sealed));
-				if (await a.exists(this.path)) await a.remove(this.path);
 				await a.rename(tmp, this.path);
 			} catch {
 				/* next change saves again */

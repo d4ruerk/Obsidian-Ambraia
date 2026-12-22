@@ -156,6 +156,22 @@ export function decodeLive(frag: string): LiveLink {
 	if (!b || b.length < 36 || b[0] !== LIVE_V) throw new ShareError('corrupt');
 	const relay = b[1] & F_RELAY ? td.decode(b.subarray(36)) : DEFAULT_RELAY;
 	if (!/^https:\/\/[a-z0-9.-]+(:\d+)?(\/[\w./-]*)?$/i.test(relay)) throw new ShareError('corrupt');
+	try {
+		const host = new URL(relay).hostname.toLowerCase().replace(/\.$/, '');
+		if (
+			!host ||
+			host === 'localhost' ||
+			host.endsWith('.localhost') ||
+			host.endsWith('.local') ||
+			/^(127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) ||
+			host === '::1' ||
+			host.startsWith('[')
+		) {
+			throw new ShareError('corrupt');
+		}
+	} catch {
+		throw new ShareError('corrupt');
+	}
 	return { secret: b.slice(4, 36), relay, log2m: b[2], t: b[3] };
 }
 

@@ -197,6 +197,9 @@ export function isEmbeddingModel(id: string): boolean {
 
 export function normalizeBaseUrl(u: string): string {
 	let s = u.trim().replace(/\/+$/, '');
-	if (s && !/^[a-z]+:\/\//i.test(s)) s = 'http://' + s;
+	if (s && !/^[a-z]+:\/\//i.test(s)) {
+		const isLocal = /^(localhost|127\.|0\.0\.0\.0|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|[^/:]+\.local\b)/i.test(s);
+		s = (isLocal ? 'http://' : 'https://') + s;
+	}
 	return s.replace(/\/(chat\/completions|completions|messages|models)$/i, '');
 }

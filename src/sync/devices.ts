@@ -240,7 +240,7 @@ export class NotAllowedError extends Error {
 	}
 }
 
-const introBody = (i: DeviceIntro) => ({ id: i.id, by: i.by, at: i.at });
+const introBody = (i: DeviceIntro) => ({ id: i.id, by: i.by, at: i.at, parentSig: i.parent?.sig ?? null });
 const cmdBody = (c: DeviceCommand) => ({ target: c.target, action: c.action, from: c.from, at: c.at });
 
 function validIntroShape(i: unknown, depth = 0): i is DeviceIntro {
@@ -257,7 +257,7 @@ function validIntroShape(i: unknown, depth = 0): i is DeviceIntro {
 	);
 }
 
-const RECORD = /^x[0-9a-z]{8,}\.bin$/i;
+const RECORD = OPAQUE;
 const STALE_LIST = 60 * 24 * 3600_000;
 
 export class DeviceRegistry {
@@ -292,15 +292,11 @@ export class DeviceRegistry {
 		if (!this.key) this.key = await this.legacyKey(this.root);
 		if (!this.key && create) {
 			const foreign = (await children(this.remote, this.root)).filter((f) => RECORD.test(f.name));
-			const fresh = (f: RemoteFile) => {
-				const t = Date.parse(String(f.modifiedTime ?? ''));
-				return !Number.isFinite(t) || Date.now() - t < STALE_LIST;
-			};
-			if (foreign.some(fresh)) {
+			if (foreign.length) {
+				// Never silently delete remote opaque records when local circleKey is missing (#76)
 				this.outsider = true;
 				return null;
 			}
-			for (const f of foreign) await remove(this.remote, f);
 			this.key = randomKey();
 			this.keys.setCircleKey(this.key);
 		}
@@ -412,15 +408,18 @@ export class DeviceRegistry {
 			trust = emptyTrust();
 			for (const d of devices.values()) trust.members[d.id] = d.firstSeen || Date.now();
 		}
-		await this.ownIntro(me);
-		trust.members[me] = trust.members[me] ?? Date.now();
+		if (/^[a-f0-9]{16}$/.test(me)) {
+			await this.ownIntro(me);
+			trust.members[me] = trust.members[me] ?? Date.now();
+		}
 
 		const cmds = new Map<string, DeviceCommand>();
 		for (const c of rawCmds.sort((a, b) => a.at - b.at)) {
 			if (!(await this.validCommand(c, trust))) continue;
 			cmds.set(c.target, c);
 			if (c.action === 'cancel') {
-				if ((trust.revoked[c.target] ?? 0) <= c.at) {
+				// Require strictly newer timestamp than revocation and disallow self-cancel (#49)
+				if (c.from.id !== c.target && (trust.revoked[c.target] ?? 0) < c.at) {
 					delete trust.revoked[c.target];
 					trust.restored[c.target] = c.at;
 				}
@@ -430,7 +429,7 @@ export class DeviceRegistry {
 			}
 		}
 
-		for (let round = 0; round < 4; round++) {
+		for (let round = 0; round < MAX_CHAIN; round++) {
 			let learned = false;
 			for (const d of devices.values()) {
 				if (!d.intro || trust.members[d.id] || trust.revoked[d.id] || d.intro.id !== d.id) continue;
@@ -448,7 +447,8 @@ export class DeviceRegistry {
 	private async validCommand(c: DeviceCommand, trust: TrustState): Promise<boolean> {
 		if (!c || !['disconnect', 'wipe', 'cancel'].includes(c.action) || typeof c.at !== 'number' || c.at > Date.now() + 86400_000) return false;
 		if (!c.from || typeof c.from.id !== 'string' || !c.sig) return false;
-		if (trust.revoked[c.from.id] && trust.revoked[c.from.id] < c.at) return false;
+		if (c.action === 'cancel' && c.from.id === c.target) return false;
+		if (trust.revoked[c.from.id] && trust.revoked[c.from.id] <= c.at) return false;
 		let trustedMember = !!trust.members[c.from.id];
 		if (!trustedMember && c.intro && c.intro.id === c.from.id) {
 			const path = await this.verifyIntroChain(c.intro, trust);
@@ -495,8 +495,8 @@ export class DeviceRegistry {
 		return c;
 	}
 
-	private async dropLegacy(root: RemoteFile) {
-		const files = await children(this.remote, root);
+	private async dropLegacy(root: RemoteFile, cachedFiles?: RemoteFile[]) {
+		const files = cachedFiles ?? (await children(this.remote, root));
 		if (files.some((f) => LEGACY_DEV.test(f.name))) return;
 		if (this.plain) for (const f of files) if (f.name === KEY_FILE) await remove(this.remote, f);
 	}
@@ -552,7 +552,10 @@ export class DeviceRegistry {
 	async forget(id: string) {
 		const root = await this.open(false);
 		if (!root) return;
-		for (const n of [await this.nameOf('device', id), `device-${id}.json`, `command-${id}.json`]) await remove(this.remote, await this.remote.findChild(root.id, n));
+		// Keep the command record so other devices still learn about the revocation during scan()
+		for (const n of [await this.nameOf('device', id), `device-${id}.json`]) {
+			await remove(this.remote, await this.remote.findChild(root.id, n));
+		}
 	}
 
 	async readmit(target: string, from: { id: string; name: string }) {

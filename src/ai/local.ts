@@ -3,7 +3,7 @@
  * subtitles, web pages, YouTube (official APIs only), X/Twitter posts (oEmbed), web search (official APIs only), long-term memory and
  * projects. Everything runs on the device; nothing goes through a third-party relay.
  */
-import { App, loadPdfJs, normalizePath, parseYaml, requestUrl, TFile, TFolder } from 'obsidian';
+import { App, getLanguage, loadPdfJs, normalizePath, parseYaml, requestUrl, TFile, TFolder } from 'obsidian';
 import { tx } from '../i18n';
 
 // ------------------------------------------------------------------ network
@@ -17,11 +17,21 @@ export interface NetRes {
 export type Net = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; binary?: boolean }) => Promise<NetRes>;
 
 /** Honest user agent: sites can see that the request comes from Ambraia on behalf of the user. */
-const UA = 'Mozilla/5.0 (compatible; Ambraia/1.1.3; +https://github.com/d4ruerk/Obsidian-Ambraia)';
+const UA = 'Mozilla/5.0 (compatible; Ambraia/1.1.4; +https://github.com/d4ruerk/Obsidian-Ambraia)';
+
+function acceptLang(): string {
+	try {
+		const l = (getLanguage() || 'en').slice(0, 2).toLowerCase();
+		if (/^[a-z]{2}$/.test(l) && l !== 'en') return `${l},en;q=0.8`;
+	} catch {
+		/* older Obsidian */
+	}
+	return 'en';
+}
 
 /** requestUrl: no CORS limits, works on desktop and mobile. Tests replace it. */
 export let net: Net = async (url, init = {}) => {
-	const r = await requestUrl({ url, method: init.method ?? 'GET', headers: { 'User-Agent': UA, 'Accept-Language': 'it,en;q=0.8', ...init.headers }, body: init.body, throw: false });
+	const r = await requestUrl({ url, method: init.method ?? 'GET', headers: { 'User-Agent': UA, 'Accept-Language': acceptLang(), ...init.headers }, body: init.body, throw: false });
 	const headers: Record<string, string> = {};
 	for (const [k, v] of Object.entries(r.headers ?? {})) headers[k.toLowerCase()] = String(v);
 	const binary = init.binary || /pdf|octet-stream|officedocument|opendocument|epub|zip/.test(headers['content-type'] ?? '');
@@ -38,7 +48,7 @@ export function decodeEntities(s: string): string {
 	return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
 		if (e[0] === '#') {
 			const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-			return Number.isFinite(n) ? String.fromCodePoint(n) : m;
+			return Number.isFinite(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : m;
 		}
 		return ENT[e.toLowerCase()] ?? m;
 	});
@@ -63,8 +73,93 @@ export const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + tx
 
 // ------------------------------------------------------------------ zip (Office, OpenDocument, EPUB)
 
+const MAX_ZIP_ENTRIES = 500;
+const MAX_ZIP_ENTRY_BYTES = 10 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES = 50 * 1024 * 1024;
+
+function lruSet<K, V>(map: Map<K, V>, key: K, val: V, max: number) {
+	if (map.has(key)) map.delete(key);
+	map.set(key, val);
+	while (map.size > max) {
+		const oldest = map.keys().next().value;
+		if (oldest === undefined) break;
+		map.delete(oldest);
+	}
+}
+
+function safeDecode(s: string): string {
+	try {
+		return decodeURIComponent(s);
+	} catch {
+		return s;
+	}
+}
+
+function isBlockedHost(host: string): boolean {
+	const h = host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+	if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h === 'metadata.google.internal') return true;
+	const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+	if (v4) {
+		const [a, b] = [Number(v4[1]), Number(v4[2])];
+		if (a === 0 || a === 10 || a === 127) return true;
+		if (a === 169 && b === 254) return true;
+		if (a === 172 && b >= 16 && b <= 31) return true;
+		if (a === 192 && b === 168) return true;
+		if (a === 100 && b >= 64 && b <= 127) return true;
+		return false;
+	}
+	if (h.includes(':')) {
+		if (h === '::' || h === '::1') return true;
+		if (/^(fc|fd|fe[89ab])/i.test(h)) return true;
+		const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(h);
+		if (mapped) return isBlockedHost(mapped[1]);
+	}
+	return false;
+}
+
+function assertSafeWebUrl(raw: string): string {
+	let u: URL;
+	try {
+		u = new URL(raw);
+	} catch {
+		throw new Error(tx('Indirizzo web non valido.'));
+	}
+	if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error(tx('Sono supportati solo indirizzi http:// e https://.'));
+	if (isBlockedHost(u.hostname)) throw new Error(tx('Accesso a indirizzi locali o privati bloccato per sicurezza.'));
+	return u.toString();
+}
+
+async function readStreamLimited(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array> {
+	const reader = stream.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value) continue;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				await reader.cancel();
+				throw new Error(tx('Archivio troppo grande (limite di sicurezza superato).'));
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	const out = new Uint8Array(total);
+	let off = 0;
+	for (const c of chunks) {
+		out.set(c, off);
+		off += c.byteLength;
+	}
+	return out;
+}
+
 /** Minimal ZIP reader (stored + deflate) based on the platform DecompressionStream; no extra library. */
 export async function unzip(buf: ArrayBuffer, want: (name: string) => boolean): Promise<Map<string, string>> {
+	if (buf.byteLength < 22) throw new Error(tx('File non valido (archivio danneggiato).'));
 	const v = new DataView(buf);
 	const out = new Map<string, string>();
 	let eocd = -1;
@@ -76,25 +171,44 @@ export async function unzip(buf: ArrayBuffer, want: (name: string) => boolean): 
 	}
 	if (eocd < 0) throw new Error(tx('File non valido (archivio danneggiato).'));
 	const count = v.getUint16(eocd + 10, true);
+	if (count > MAX_ZIP_ENTRIES) throw new Error(tx('Archivio non valido: troppi file interni ({0}).', count));
 	let p = v.getUint32(eocd + 16, true);
 	const dec = new TextDecoder();
-	for (let n = 0; n < count && v.getUint32(p, true) === 0x02014b50; n++) {
+	let totalOut = 0;
+	for (let n = 0; n < count; n++) {
+		if (p < 0 || p + 46 > buf.byteLength || v.getUint32(p, true) !== 0x02014b50) break;
 		const method = v.getUint16(p + 10, true);
 		const size = v.getUint32(p + 20, true);
+		const uncomp = v.getUint32(p + 24, true);
 		const nameLen = v.getUint16(p + 28, true);
 		const extraLen = v.getUint16(p + 30, true);
 		const commentLen = v.getUint16(p + 32, true);
 		const local = v.getUint32(p + 42, true);
+		if (p + 46 + nameLen > buf.byteLength) throw new Error(tx('File non valido (archivio danneggiato).'));
 		const name = dec.decode(new Uint8Array(buf, p + 46, nameLen));
 		p += 46 + nameLen + extraLen + commentLen;
 		if (!want(name)) continue;
+		if (uncomp > MAX_ZIP_ENTRY_BYTES || totalOut + uncomp > MAX_ZIP_TOTAL_BYTES) {
+			throw new Error(tx('Archivio troppo grande (limite di sicurezza superato).'));
+		}
+		if (local < 0 || local + 30 > buf.byteLength || v.getUint32(local, true) !== 0x04034b50) {
+			throw new Error(tx('File non valido (archivio danneggiato).'));
+		}
 		const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+		if (start < 0 || size > buf.byteLength - start) throw new Error(tx('File non valido (archivio danneggiato).'));
 		const data = new Uint8Array(buf, start, size);
-		if (method === 0) out.set(name, dec.decode(data));
-		else if (method === 8) {
+		if (method === 0) {
+			if (data.byteLength > MAX_ZIP_ENTRY_BYTES || totalOut + data.byteLength > MAX_ZIP_TOTAL_BYTES) {
+				throw new Error(tx('Archivio troppo grande (limite di sicurezza superato).'));
+			}
+			totalOut += data.byteLength;
+			out.set(name, dec.decode(data));
+		} else if (method === 8) {
 			const ds = new DecompressionStream('deflate-raw');
 			const stream = new Response(data).body!.pipeThrough(ds);
-			out.set(name, await new Response(stream).text());
+			const raw = await readStreamLimited(stream, Math.min(MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES - totalOut));
+			totalOut += raw.byteLength;
+			out.set(name, dec.decode(raw));
 		}
 	}
 	return out;
@@ -116,7 +230,9 @@ async function officeText(buf: ArrayBuffer, ext: string): Promise<string> {
 	}
 	if (ext === 'xlsx') {
 		const f = await unzip(buf, (n) => n === 'xl/sharedStrings.xml' || /^xl\/worksheets\/sheet\d+\.xml$/.test(n));
-		const shared = [...(f.get('xl/sharedStrings.xml') ?? '').matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => xmlText(m[1], /$^/g));
+		const shared = [...(f.get('xl/sharedStrings.xml') ?? '').matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) =>
+			xmlText(m[1].replace(/<rPh\b[\s\S]*?<\/rPh>/g, ''), /$^/g),
+		);
 		const sheets: string[] = [];
 		for (const [n, x] of [...f.entries()].filter(([k]) => k.includes('worksheets')).sort((a, b) => num(a[0]) - num(b[0]))) {
 			const rows = [...x.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)].map((r) =>
@@ -125,7 +241,8 @@ async function officeText(buf: ArrayBuffer, ext: string): Promise<string> {
 						const t = /\bt="(\w+)"/.exec(c[1])?.[1];
 						const val = /<v>([\s\S]*?)<\/v>/.exec(c[2] ?? '')?.[1] ?? '';
 						if (t === 's') return shared[Number(val)] ?? '';
-						if (t === 'inlineStr') return xmlText(c[2] ?? '', /$^/g);
+						if (t === 'b') return val === '1' ? 'TRUE' : 'FALSE';
+						if (t === 'inlineStr') return xmlText((c[2] ?? '').replace(/<rPh\b[\s\S]*?<\/rPh>/g, ''), /$^/g);
 						return decodeEntities(val);
 					})
 					.join(' | '),
@@ -198,23 +315,25 @@ export async function fileText(app: App, f: TFile): Promise<string> {
 		} catch {
 			text = '';
 		}
-	} else if (ext === 'html' || ext === 'htm') text = htmlToText(await app.vault.cachedRead(f)).text;
+	} else if (ext === 'html' || ext === 'htm') text = htmlToText(await app.vault.cachedRead(f), { local: true }).text;
 	else if (ext === 'srt' || ext === 'vtt') text = subtitleText(await app.vault.cachedRead(f));
 	else {
 		const buf = await app.vault.readBinary(f);
 		text = ext === 'pdf' ? await pdfText(buf) : await officeText(buf, ext);
 	}
 	if (!text.trim()) text = tx('(nessun testo estraibile: il file potrebbe essere una scansione o un’immagine)');
-	fileCache.set(f.path, { mtime: f.stat.mtime, text });
+	lruSet(fileCache, f.path, { mtime: f.stat.mtime, text }, 50);
 	return text;
 }
 
 // ------------------------------------------------------------------ web pages
 
 const DROP = new Set(['script', 'style', 'noscript', 'svg', 'nav', 'footer', 'header', 'aside', 'form', 'iframe', 'button', 'template', 'select']);
+const DROP_LOCAL = new Set(['script', 'style', 'noscript', 'svg', 'form', 'iframe', 'button', 'template', 'select']);
 
 /** Readable Markdown-like text of an HTML page. */
-export function htmlToText(html: string): { title: string; text: string } {
+export function htmlToText(html: string, opts: { local?: boolean } = {}): { title: string; text: string } {
+	const drop = opts.local ? DROP_LOCAL : DROP;
 	if (typeof DOMParser === 'undefined') {
 		const title = decodeEntities(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').trim();
 		const body = html.replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, '').replace(/<\/(p|div|h\d|li|tr|br)>/gi, '\n');
@@ -232,7 +351,7 @@ export function htmlToText(html: string): { title: string; text: string } {
 		if (n.nodeType !== 1) return;
 		const el = n as Element;
 		const tag = el.tagName.toLowerCase();
-		if (DROP.has(tag) || el.getAttribute('aria-hidden') === 'true') return;
+		if (drop.has(tag) || el.getAttribute('aria-hidden') === 'true') return;
 		const h = /^h([1-6])$/.exec(tag);
 		if (h) out.push('\n\n' + '#'.repeat(Number(h[1])) + ' ');
 		else if (tag === 'li') out.push('\n- ');
@@ -272,7 +391,13 @@ export function jsonAt(s: string, i: number): unknown {
 		} else if (c === '"') inStr = true;
 		else if (c === '{' || c === '[') depth++;
 		else if (c === '}' || c === ']') {
-			if (--depth === 0) return JSON.parse(s.slice(i, j + 1));
+			if (--depth === 0) {
+				try {
+					return JSON.parse(s.slice(i, j + 1));
+				} catch {
+					return null;
+				}
+			}
 		}
 	}
 	return null;
@@ -399,8 +524,14 @@ async function xPost(url: string): Promise<WebDoc> {
 
 /** Downloads a URL the user asked for and returns its readable text: YouTube → official APIs (see youtubeVideo), X → post (oEmbed), PDF/Office → document text. */
 export async function fetchWeb(url: string, ctx: WebCtx = {}): Promise<WebDoc> {
-	url = url.trim().replace(/[).,;:!?»”']+$/, '');
+	url = url.trim().replace(/[.,;:!?»”']+$/, '');
+	if (url.endsWith(')')) {
+		const opens = (url.match(/\(/g) ?? []).length;
+		const closes = (url.match(/\)/g) ?? []).length;
+		if (closes > opens) url = url.slice(0, url.length - (closes - opens));
+	}
 	if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+	url = assertSafeWebUrl(url);
 	const ck = (youtubeId(url) ? `${ctx.youtube ?? 'auto'}|${ctx.geminiKey ? 'g' : ''}${ctx.youtubeKey ? 'y' : ''}|` : '') + url;
 	const c = webCache.get(ck);
 	if (c && Date.now() - c.at < 15 * 60_000) return c.doc;
@@ -413,7 +544,7 @@ export async function fetchWeb(url: string, ctx: WebCtx = {}): Promise<WebDoc> {
 		const r = await net(url, { binary: !!ext });
 		if (r.status >= 400) throw new Error(tx('La pagina ha risposto con errore HTTP {0}.', r.status));
 		const ct = r.headers['content-type'] ?? '';
-		const name = decodeURIComponent(url.split(/[?#]/)[0].split('/').pop() || url);
+		const name = safeDecode(url.split(/[?#]/)[0].split('/').pop() || url);
 		if (r.arrayBuffer && (ext === 'pdf' || ct.includes('pdf'))) doc = { url, title: name, text: await pdfText(r.arrayBuffer), kind: 'pdf' };
 		else if (r.arrayBuffer && ext) doc = { url, title: name, text: await officeText(r.arrayBuffer, ext), kind: 'documento' };
 		else if (/html|xml/.test(ct) || /^\s*</.test(r.text)) {
@@ -422,11 +553,11 @@ export async function fetchWeb(url: string, ctx: WebCtx = {}): Promise<WebDoc> {
 		} else doc = { url, title: url, text: tidy(r.text), kind: 'pagina' };
 	}
 	if (!doc.text.trim()) throw new Error(tx('La pagina non contiene testo leggibile (potrebbe richiedere JavaScript o un accesso).'));
-	webCache.set(ck, { at: Date.now(), doc });
+	lruSet(webCache, ck, { at: Date.now(), doc }, 100);
 	return doc;
 }
 
-export const URL_RE = /\bhttps?:\/\/[^\s<>"'`\])]+/gi;
+export const URL_RE = /\bhttps?:\/\/(?:[^\s<>"'`\]()]|\([^\s<>"'`\]()]*\))*(?:[^\s<>"'`\]().,;:!?'"]|\([^\s<>"'`\]()]*\))/gi;
 
 // ------------------------------------------------------------------ web search
 
@@ -518,10 +649,22 @@ export async function webSearch(o: SearchOpts, query: string, limit = 6): Promis
 	if (o.mode === 'searxng') {
 		const base = (o.searxngUrl ?? '').trim().replace(/\/+$/, '');
 		if (!base) throw new Error(tx('Indica l’indirizzo della tua istanza SearXNG nelle impostazioni AI.'));
+		let u: URL;
+		try {
+			u = new URL(base);
+		} catch {
+			throw new Error(tx('Indirizzo SearXNG non valido.'));
+		}
+		if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error(tx('Indirizzo SearXNG non valido.'));
 		const r = await net(`${base}/search?format=json&q=${encodeURIComponent(query)}`);
 		if (r.status === 403) throw new Error(tx('SearXNG rifiuta il formato JSON: aggiungi "json" a search.formats in settings.yml.'));
 		if (r.status >= 400) throw new Error(tx('SearXNG ha risposto con errore HTTP {0}.', r.status));
-		const j = JSON.parse(r.text) as { results?: { title: string; url: string; content?: string }[] };
+		let j: { results?: { title: string; url: string; content?: string }[] };
+		try {
+			j = JSON.parse(r.text) as { results?: { title: string; url: string; content?: string }[] };
+		} catch {
+			throw new Error(tx('SearXNG ha restituito una risposta non valida.'));
+		}
 		return { engine: 'searxng', hits: (j.results ?? []).slice(0, limit).map((x) => ({ title: x.title, url: x.url, snippet: x.content ?? '' })) };
 	}
 	if (o.mode !== 'auto') throw new Error(tx('La ricerca web è disattivata nelle impostazioni AI.'));
@@ -553,6 +696,7 @@ export function subtitleText(raw: string): string {
 	let prev = '';
 	for (const block of raw.replace(/\r/g, '').split(/\n{2,}/)) {
 		const lines = block.split('\n').filter((l) => l.trim());
+		if (!lines.length || /^(NOTE|STYLE|REGION)\b/i.test(lines[0])) continue;
 		const ti = lines.findIndex((l) => /-->/.test(l));
 		if (ti < 0) continue;
 		const m = /(?:(\d+):)?(\d{1,2}):(\d{2})[.,]\d+\s*-->/.exec(lines[ti]);
@@ -565,7 +709,7 @@ export function subtitleText(raw: string): string {
 		if (!text || text === prev) continue;
 		prev = text;
 		// a new paragraph (with its time) every 30 seconds or more
-		if (sec - last >= 30) {
+		if (!out.length || sec - last >= 30) {
 			out.push(`[${ts(sec)}] ${text}`);
 			last = sec;
 		} else out[out.length - 1] += ' ' + text;
@@ -585,7 +729,7 @@ export async function ensureFolderFor(app: App, path: string) {
 	let cur = '';
 	for (const part of dir ? dir.split('/') : []) {
 		cur = cur ? `${cur}/${part}` : part;
-		if (!app.vault.getAbstractFileByPath(cur)) await app.vault.createFolder(cur);
+		if (!app.vault.getAbstractFileByPath(cur)) await app.vault.createFolder(cur).catch(() => undefined);
 	}
 }
 
@@ -637,8 +781,8 @@ export function parseProject(path: string, md: string): Project {
 		folders: list(meta.cartelle ?? meta.folders).map((f) => f.replace(/^\/+|\/+$/g, '')),
 		tags: list(meta.tag ?? meta.tags).map((t) => t.replace(/^#/, '').toLowerCase()),
 		context: ctx.map((c) => c.replace(/^\[\[|\]\]$/g, '').replace(/\|.*$/, '')),
-		model: typeof meta.modello === 'string' && meta.modello.trim() ? meta.modello.trim() : undefined,
-		mode: typeof meta.modalita === 'string' ? meta.modalita.trim() : undefined,
+		model: typeof (meta.model ?? meta.modello) === 'string' && String(meta.model ?? meta.modello).trim() ? String(meta.model ?? meta.modello).trim() : undefined,
+		mode: typeof (meta.mode ?? meta.modalita) === 'string' ? String(meta.mode ?? meta.modalita).trim() : undefined,
 		instructions: (fm ? md.slice(fm[0].length) : md).trim(),
 	};
 }

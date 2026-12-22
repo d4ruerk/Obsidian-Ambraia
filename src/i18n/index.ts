@@ -44,6 +44,7 @@ export function setLanguage(choice: string) {
 	if (next !== lang) {
 		lang = next;
 		table = null;
+		index = null;
 	}
 }
 
@@ -87,5 +88,5 @@ export function tx(s: string | number, ...args: unknown[]): string {
 		const i = index.get(s);
 		out = i === undefined ? s : table[i];
 	}
-	return args.length ? out.replace(/\{(\d)\}/g, (m, i: string) => (Number(i) < args.length ? String(args[Number(i)]) : m)) : out;
+	return args.length ? out.replace(/\{(\d+)\}/g, (m, i: string) => (Number(i) < args.length ? String(args[Number(i)]) : m)) : out;
 }

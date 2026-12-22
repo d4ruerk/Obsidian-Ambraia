@@ -15,23 +15,30 @@ export interface LocalOptions {
 	pluginDir: string;
 }
 
-/** Converts a simple glob (`*`, `**`, `?`) to a RegExp. Plain names match anywhere in the path. */
+/** Converts a simple glob (`*`, `**`, `?`) to a RegExp. Plain names match anywhere in the path; trailing `/` matches folder contents; leading `/` anchors to root. */
 export function globToRegExp(glob: string): RegExp {
-	const g = glob.trim().replace(/^\/+/, '');
+	const raw = glob.trim();
+	const rootAnchored = raw.startsWith('/');
+	const dirOnly = raw.endsWith('/');
+	const g = raw.replace(/^\/+|\/+$/g, '');
 	let re = '';
 	for (let i = 0; i < g.length; i++) {
 		const c = g[i];
 		if (c === '*') {
 			if (g[i + 1] === '*') {
-				re += '.*';
 				i++;
-				if (g[i + 1] === '/') i++;
+				if (g[i + 1] === '/') {
+					re += '(?:.*/)?';
+					i++;
+				} else {
+					re += '.*';
+				}
 			} else re += '[^/]*';
 		} else if (c === '?') re += '[^/]';
 		else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
 	}
-	const anchored = g.includes('/') ? `^${re}` : `(^|/)${re}`;
-	return new RegExp(`${anchored}(/|$)`);
+	const anchored = rootAnchored || g.includes('/') ? `^${re}` : `(^|/)${re}`;
+	return new RegExp(`${anchored}${dirOnly ? '/' : '(/|$)'}`);
 }
 
 export class ObsidianLocal implements LocalFS {
@@ -64,8 +71,10 @@ export class ObsidianLocal implements LocalFS {
 
 	/** Which parts of the configuration folder are synced. */
 	private configAllowed(p: string): boolean {
+		// Never treat the configDir root itself as a synced leaf/folder item (#3)
+		if (p === this.configDir) return false;
 		const rel = p.slice(this.configDir.length + 1);
-		if (!rel) return this.opts.configSettings || this.opts.configAppearance || this.opts.configPlugins;
+		if (!rel) return false;
 		const top = rel.split('/')[0];
 		const own = this.opts.pluginDir;
 		if (p === own || p.startsWith(own + '/')) {
@@ -196,13 +205,13 @@ export class ObsidianLocal implements LocalFS {
 		if (this.isConfigPath(p)) {
 			await this.ensureFolder(parent);
 			await this.app.vault.adapter.writeBinary(p, data);
-			if (p.endsWith('calendar.json')) {
+			if (p === `${this.opts.pluginDir}/calendar.json`) {
 				try {
 					interface PluginHost {
 						plugins?: { plugins?: { ambraia?: { calendarStore?: { load(): Promise<void> } } } };
 					}
 					const am = (this.app as unknown as PluginHost).plugins?.plugins?.ambraia;
-					if (am?.calendarStore) void am.calendarStore.load();
+					if (am?.calendarStore) void am.calendarStore.load().catch(() => undefined);
 				} catch {
 					/* ignore */
 				}

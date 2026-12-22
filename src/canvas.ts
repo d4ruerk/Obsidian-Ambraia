@@ -74,6 +74,7 @@ export function arrange(boxes: Box[], how: Arrange): { x: number; y: number }[] 
 /** Extra tools for Obsidian's canvas ("Lavagna"): new page card, align / distribute / grid, page icons. */
 export class CanvasTools {
 	private observer: MutationObserver | null = null;
+	private observeTimer = 0;
 	constructor(private plugin: AmbraiaPlugin) {}
 
 	load() {
@@ -85,6 +86,7 @@ export class CanvasTools {
 	}
 
 	unload() {
+		window.clearTimeout(this.observeTimer);
 		this.observer?.disconnect();
 		this.observer = null;
 		activeDocument.querySelectorAll('.ambraia-canvas-tools, .ambraia-canvas-icon').forEach((e) => e.remove());
@@ -155,10 +157,9 @@ export class CanvasTools {
 	/** Re-decorates when the canvas adds nodes (cheap: only while a canvas is open). */
 	private watch() {
 		if (this.observer) return;
-		let t = 0;
 		this.observer = new MutationObserver(() => {
-			window.clearTimeout(t);
-			t = window.setTimeout(() => {
+			window.clearTimeout(this.observeTimer);
+			this.observeTimer = window.setTimeout(() => {
 				if (!this.views().length) {
 					this.observer?.disconnect();
 					this.observer = null;

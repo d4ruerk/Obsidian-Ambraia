@@ -76,7 +76,11 @@ const http: RelayHttp = async (r) => {
 	return { status: res.status, text: await res.text() };
 };
 
+let cleanupActive: (() => void) | null = null;
+
 function main() {
+	cleanupActive?.();
+	cleanupActive = null;
 	document.documentElement.lang = IT ? 'it' : 'en';
 	document.title = T.title;
 	const root = document.getElementById('app') ?? document.body;
@@ -164,10 +168,19 @@ function main() {
 	let dirty = false;
 	let retryOnline: (() => void) | null = null;
 	let timer: number | null = null;
-	addEventListener('online', () => retryOnline?.());
-	addEventListener('beforeunload', (e) => {
+	const onOnline = () => retryOnline?.();
+	const onBeforeUnload = (e: BeforeUnloadEvent) => {
 		if (dirty) e.preventDefault();
-	});
+	};
+	addEventListener('online', onOnline);
+	addEventListener('beforeunload', onBeforeUnload);
+	cleanupActive = () => {
+		removeEventListener('online', onOnline);
+		removeEventListener('beforeunload', onBeforeUnload);
+		if (timer) window.clearTimeout(timer);
+		timer = null;
+		retryOnline = null;
+	};
 
 	const show = (opened: OpenedLink, password: string) => {
 		// a change still waiting for another profile is dropped with it
@@ -249,8 +262,13 @@ function main() {
 		};
 		const trySave = async () => {
 			if (busy) return;
-			const text = pending ?? area.value;
-			if (text === base) return;
+			// Always send the latest draft from the textarea so edits made while offline are never lost (A2)
+			const text = area.value;
+			if (text === base) {
+				pending = null;
+				dirty = false;
+				return;
+			}
 			busy = true;
 			area.readOnly = true;
 			saveBtn.disabled = true;
@@ -258,10 +276,17 @@ function main() {
 			try {
 				const r = await save(base, text);
 				base = r.text;
-				area.value = r.text;
-				pending = null;
-				dirty = false;
-				info.textContent = r.merged ? T.merged : T.saved;
+				const latest = area.value;
+				if (latest === text) {
+					area.value = r.text;
+					pending = null;
+					dirty = false;
+					info.textContent = r.merged ? T.merged : T.saved;
+				} else {
+					pending = latest;
+					dirty = latest !== base;
+					info.textContent = T.unsaved;
+				}
 				if (!editing) setEditing(false);
 			} catch (e) {
 				const code: ShareFailure = e instanceof ShareError ? e.code : 'offline';

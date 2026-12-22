@@ -2,6 +2,7 @@ import { App, Modal, Notice, Setting, setIcon, TAbstractFile, TFile, TFolder, no
 import type MomentStatic from 'moment';
 import type AmbraiaPlugin from '../main';
 import { tx } from '../i18n';
+import { IMAGE_EXT_SET } from '../media/images';
 
 /**
  * Obsidian re-exports moment as a namespace import, which is not callable with
@@ -84,10 +85,36 @@ export const GRADIENTS: string[] = [
 	'conic-gradient(from 90deg at 70% 40%, #f6d365, #fda085, #f093fb, #f6d365)',
 ];
 
-export const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif']);
+export const IMAGE_EXT = IMAGE_EXT_SET;
 
 export function isImageFile(f: TAbstractFile | null): f is TFile {
 	return f instanceof TFile && IMAGE_EXT.has(f.extension.toLowerCase());
+}
+
+/** Safe clipboard copy with textarea fallback for mobile WebViews (#19, #36, #140, #346). */
+export async function copyToClipboard(text: string): Promise<boolean> {
+	try {
+		if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+			await navigator.clipboard.writeText(text);
+			return true;
+		}
+	} catch {
+		/* fall through to legacy fallback */
+	}
+	try {
+		if (typeof document === 'undefined') return false;
+		const ta = document.createElement('textarea');
+		ta.value = text;
+		ta.setAttribute('readonly', '');
+		ta.addClass('ambraia-sr-only');
+		document.body.appendChild(ta);
+		ta.select();
+		const ok = document.execCommand('copy');
+		ta.remove();
+		return ok;
+	} catch {
+		return false;
+	}
 }
 
 /** Strip [[ ]], ![[ ]], quotes and an alias from a link-ish value. */
@@ -96,21 +123,32 @@ export function unwrapLink(v: string): string {
 	const m = /^!?\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]$/.exec(s);
 	if (m) s = m[1];
 	const md = /^!?\[[^\]]*\]\(([^)]+)\)$/.exec(s);
-	if (md) s = decodeURI(md[1]);
+	if (md) {
+		try {
+			s = decodeURI(md[1]);
+		} catch {
+			s = md[1];
+		}
+	}
 	return s.trim();
 }
 
 export type CssBackground = { kind: 'css'; value: string } | { kind: 'img'; src: string };
+
+const SAFE_GRADIENT_RE = /^(linear|radial|conic)-gradient\(([^;{}<>\\]|\/\*)*\)$/i;
 
 /** Resolve a banner/cover frontmatter value into something we can render. */
 export function resolveBanner(app: App, raw: unknown, sourcePath: string): CssBackground | null {
 	if (raw === null || raw === undefined) return null;
 	const first: unknown = Array.isArray(raw) ? raw[0] : raw;
 	const v = typeof first === 'string' ? first : typeof first === 'number' ? String(first) : '';
-	if (!v.trim()) return null;
-	const g = /^gradient[:-]?(\d+)$/i.exec(v.trim());
+	const trimmed = v.trim();
+	if (!trimmed) return null;
+	const g = /^gradient[:-]?(\d+)$/i.exec(trimmed);
 	if (g) return { kind: 'css', value: GRADIENTS[Number(g[1]) % GRADIENTS.length] };
-	if (/^(linear|radial|conic)-gradient\(/.test(v.trim()) || /^#[0-9a-f]{3,8}$/i.test(v.trim())) return { kind: 'css', value: v.trim() };
+	if ((SAFE_GRADIENT_RE.test(trimmed) && !/url\s*\(/i.test(trimmed)) || /^#[0-9a-f]{3,8}$/i.test(trimmed)) {
+		return { kind: 'css', value: trimmed };
+	}
 	const s = unwrapLink(v);
 	if (/^(https?:|data:image\/|app:|file:)/i.test(s)) return { kind: 'img', src: s };
 	const f = resolveFile(app, s, sourcePath);
@@ -130,19 +168,19 @@ export function renderIcon(app: App, el: HTMLElement, value: string, sourcePath 
 	el.empty();
 	const v = value.trim();
 	if (!v) return;
-	const lucide = /^(?:lucide[:-])?([a-z0-9-]+)$/.exec(v);
-	if (v.startsWith('lucide') && lucide) {
+	const lucide = /^lucide[:-]([a-z0-9-]+)$/.exec(v);
+	if (lucide) {
 		el.addClass('ob-icon-lucide');
-		setIcon(el, v.startsWith('lucide:') ? v.slice(7) : v.startsWith('lucide-') ? v : 'lucide-' + v);
+		setIcon(el, v.startsWith('lucide:') ? lucide[1] : v);
 		return;
 	}
 	el.removeClass('ob-icon-lucide');
 	const link = unwrapLink(v);
-	if (/\.(png|jpe?g|gif|webp|svg|avif)$/i.test(link) || /^https?:/.test(link)) {
+	if (/\.(png|jpe?g|gif|webp|jxl|svg|bmp|avif|heic|heif|tiff?)$/i.test(link) || /^https?:/.test(link)) {
 		const f = /^https?:/.test(link) ? null : resolveFile(app, link, sourcePath);
 		const src = f ? app.vault.getResourcePath(f) : /^https?:/.test(link) ? link : '';
 		if (src) {
-			el.createEl('img', { attr: { src, alt: '' } });
+			el.createEl('img', { attr: { src, alt: '', referrerpolicy: 'no-referrer', loading: 'lazy', decoding: 'async' } });
 			return;
 		}
 	}
@@ -167,7 +205,7 @@ export function pageNoteFor(plugin: AmbraiaPlugin, file: TAbstractFile): TFile |
 	return null;
 }
 
-const ICON_KEYS = (key: string) => [key, 'icon', 'sticker'];
+const ICON_KEYS = (key: string) => (key === 'icon' ? ['icon', 'sticker'] : [key]);
 
 function frontmatterIcon(plugin: AmbraiaPlugin, note: TFile): string {
 	const fm = plugin.app.metadataCache.getFileCache(note)?.frontmatter;
@@ -302,9 +340,7 @@ export function ownIconFor(plugin: AmbraiaPlugin, file: TAbstractFile): string {
 
 /** Removes a frontmatter block left empty (keeps notes as small as possible). */
 export async function dropEmptyFrontmatter(app: App, file: TFile): Promise<void> {
-	const fm = app.metadataCache.getFileCache(file)?.frontmatter;
-	if (fm && Object.keys(fm).some((k) => k !== 'position')) return;
-	await app.vault.process(file, (c) => c.replace(/^---\r?\n(?:\s*\r?\n)*---\r?\n?/, ''));
+	await app.vault.process(file, (c) => c.replace(/^---\r?\n(?:[ \t]*\r?\n)*---(?:\r?\n|$)/, ''));
 }
 
 /** Sets (or removes, with null) the single icon of a page. */
@@ -366,6 +402,7 @@ export class PromptModal extends Modal {
 		input.placeholder = this.placeholder;
 		input.addEventListener('input', () => (this.value = input.value));
 		(input as HTMLInputElement).addEventListener('keydown', (e: KeyboardEvent) => {
+			if (e.isComposing) return;
 			if (e.key === 'Enter' && (!this.multiline || e.metaKey || e.ctrlKey)) {
 				e.preventDefault();
 				this.submit();
@@ -460,6 +497,6 @@ export function openExternal(url: string): boolean {
 		new Notice(tx('Link non aperto: sono ammessi solo indirizzi web (https://).'));
 		return false;
 	}
-	window.open(u, '_blank', 'noopener');
+	window.open(u, '_blank', 'noopener,noreferrer');
 	return true;
 }

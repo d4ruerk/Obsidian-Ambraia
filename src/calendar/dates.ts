@@ -74,7 +74,7 @@ async function ensureFolder(app: App, path: string) {
 	let cur = '';
 	for (const part of dir.split('/')) {
 		cur = cur ? `${cur}/${part}` : part;
-		if (!app.vault.getAbstractFileByPath(cur)) await app.vault.createFolder(cur);
+		if (!app.vault.getAbstractFileByPath(cur)) await app.vault.createFolder(cur).catch(() => undefined);
 	}
 }
 
@@ -131,10 +131,27 @@ const DUE_RE = /(?:📅|🗓️?|⏳|due::|scadenza::|\[due::\s*)\s*(\d{4}-\d{2}
 export function parseTasks(content: string): { line: number; text: string; done: boolean; date: string }[] {
 	const out: { line: number; text: string; done: boolean; date: string }[] = [];
 	const lines = content.split(/\r?\n/);
-	let fence = false;
+	let fenceChar = '';
+	let fenceLen = 0;
+	let inFm = lines[0] === '---';
 	lines.forEach((l, i) => {
-		if (/^\s*(```|~~~)/.test(l)) fence = !fence;
-		if (fence) return;
+		if (i === 0 && inFm) return;
+		if (inFm) {
+			if (l === '---') inFm = false;
+			return;
+		}
+		const fm = /^\s*(`{3,}|~{3,})/.exec(l);
+		if (fm) {
+			if (!fenceChar) {
+				fenceChar = fm[1][0];
+				fenceLen = fm[1].length;
+			} else if (fm[1][0] === fenceChar && fm[1].length >= fenceLen && l.trim().slice(fm[1].length).trim() === '') {
+				fenceChar = '';
+				fenceLen = 0;
+			}
+			return;
+		}
+		if (fenceChar) return;
 		const m = TASK_RE.exec(l);
 		if (!m) return;
 		const d = DUE_RE.exec(m[4]);
@@ -164,8 +181,13 @@ export function toDay(v: unknown): string | null {
 	if (v instanceof Date) return isNaN(v.getTime()) ? null : isoDay(v);
 	if (typeof v !== 'string' && typeof v !== 'number') return null;
 	const s = String(v).trim();
-	const m = /^(\d{4}-\d{2}-\d{2})/.exec(s);
-	if (m) return m[1];
+	const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+	if (m) {
+		const [y, mo, da] = [Number(m[1]), Number(m[2]), Number(m[3])];
+		const dt = new Date(Date.UTC(y, mo - 1, da));
+		if (dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === da) return `${m[1]}-${m[2]}-${m[3]}`;
+		return null;
+	}
 	const d = moment(s, ['DD/MM/YYYY', 'D/M/YYYY', 'YYYY/MM/DD'], true);
 	return d.isValid() ? d.format('YYYY-MM-DD') : null;
 }

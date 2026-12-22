@@ -3,7 +3,7 @@ import { packVectors, unpackVectors } from './vectors';
 import { normalizePath, Notice, Platform, requestUrl, TFile } from 'obsidian';
 import { moment } from '../ui/util';
 import type AmbraiaPlugin from '../main';
-import { AiError, chat, ChatMsg, ChatOptions, ChatResult, embed, Endpoint, listModels, stripThinking, ToolCall, Transport } from './client';
+import { AiError, autoTemperature, chat, ChatMsg, ChatOptions, ChatResult, embed, Endpoint, listModels, stripThinking, ToolCall, Transport } from './client';
 import { AiModel, newModelId, normalizeBaseUrl, preset } from './providers';
 import { chunkNote, cosine, formatContext, Hit, isExcluded, mergeHits, VaultIndex, VectorStoreData } from './retrieval';
 import { buildTools, Tool, ToolContext } from './tools';
@@ -96,6 +96,10 @@ class SemanticIndex {
 		}
 	}
 
+	remove(path: string) {
+		if (this.data?.files[path]) delete this.data.files[path];
+	}
+
 	count(): number {
 		return this.data ? Object.keys(this.data.files).length : 0;
 	}
@@ -112,11 +116,15 @@ class SemanticIndex {
 			let done = 0;
 			let sinceSave = 0;
 			for (const f of todo) {
-				const text = await this.ai.plugin.app.vault.cachedRead(f);
-				const chunks = chunkNote(f.path, text).map((c) => `${c.title}${c.heading ? ' › ' + c.heading : ''}\n${c.text}`.slice(0, 2000));
-				const vectors: number[][] = [];
-				for (let i = 0; i < chunks.length; i += 16) vectors.push(...(await embed(this.ai.transport, ep, chunks.slice(i, i + 16))));
-				d.files[f.path] = { mtime: f.stat.mtime, vectors };
+				try {
+					const text = await this.ai.plugin.app.vault.cachedRead(f);
+					const chunks = chunkNote(f.path, text).map((c) => `${c.title}${c.heading ? ' › ' + c.heading : ''}\n${c.text}`.slice(0, 2000));
+					const vectors: number[][] = [];
+					for (let i = 0; i < chunks.length; i += 16) vectors.push(...(await embed(this.ai.transport, ep, chunks.slice(i, i + 16))));
+					d.files[f.path] = { mtime: f.stat.mtime, vectors };
+				} catch {
+					/* isolate single-file embedding failure (#113) */
+				}
 				done++;
 				progress?.(done, todo.length);
 				if (++sinceSave >= 25) {
@@ -173,14 +181,20 @@ export class AiManager {
 			// AI off (the default): no embedding work at all
 			if (this.s.aiEnabled) this.scheduleEmbeddings();
 		}));
-		this.plugin.registerEvent(vault.on('create', dirty));
+		this.plugin.registerEvent(vault.on('create', () => {
+			dirty();
+			if (this.s.aiEnabled) this.scheduleEmbeddings();
+		}));
 		this.plugin.registerEvent(vault.on('delete', (f) => {
 			this.index.remove(f.path);
+			this.semantic.remove(f.path);
 			dirty();
 		}));
 		this.plugin.registerEvent(vault.on('rename', (_f, old) => {
 			this.index.remove(old);
+			this.semantic.remove(old);
 			dirty();
+			if (this.s.aiEnabled) this.scheduleEmbeddings();
 		}));
 	}
 
@@ -344,9 +358,9 @@ export class AiManager {
 		return parts.join('\n\n');
 	}
 
-	private options(model: AiModel, signal?: AbortSignal, onToken?: (t: string) => void): ChatOptions {
+	private options(model: AiModel, signal?: AbortSignal, onToken?: (t: string) => void, mode: ChatMode = 'chat'): ChatOptions {
 		return {
-			temperature: this.s.aiTemperature,
+			temperature: autoTemperature(mode, this.s.aiTemperature),
 			maxTokens: this.s.aiMaxTokens || undefined,
 			signal,
 			onToken,
@@ -433,7 +447,7 @@ export class AiManager {
 		const links = (app.metadataCache as unknown as { resolvedLinks?: Record<string, Record<string, number>> }).resolvedLinks ?? {};
 		for (const p of Object.keys(links[file.path] ?? {})) {
 			const prev = scores.get(p);
-			scores.set(p, { score: (prev?.score ?? 0) + 0.3, reason: prev ? tx('collegata e simile') : 'collegata' });
+			scores.set(p, { score: (prev?.score ?? 0) + 0.3, reason: prev ? tx('collegata e simile') : tx('collegata') });
 		}
 		for (const [src, targets] of Object.entries(links)) {
 			if (!targets[file.path] || src === file.path) continue;
@@ -483,7 +497,7 @@ export class AiManager {
 			});
 		}
 
-		const opts = this.options(model, ev.signal, ev.onToken);
+		const opts = this.options(model, ev.signal, ev.onToken, effective);
 		const isAbort = (e: unknown) => (e instanceof AiError && e.status === -1) || !!ev.signal?.aborted;
 		if (effective !== 'agent') {
 			try {
@@ -511,6 +525,7 @@ export class AiManager {
 		const usable = tools.filter((t) => !(t.writes && this.s.aiWrites === 'never') && (!t.available || t.available(this.plugin)));
 		const defs = usable.map((t) => t.def);
 		let text = '';
+		let toolBudget = 80_000;
 		for (let round = 0; round < 10; round++) {
 			const all = () => [...new Set([...sources, ...touched])];
 			if (ev.signal?.aborted) return { text, sources: all(), aborted: true };
@@ -532,7 +547,11 @@ export class AiManager {
 			}
 			msgs.push({ role: 'assistant', content: r.text, toolCalls: r.toolCalls });
 			for (const call of r.toolCalls) {
-				msgs.push({ role: 'tool', toolCallId: call.id, name: call.name, content: await this.runTool(call, usable, ctx, ev) });
+				const rawOut = await this.runTool(call, usable, ctx, ev);
+				const capped = rawOut.length > 16_000 ? rawOut.slice(0, 16_000) + tx('\n…(troncato)') : rawOut;
+				const content = toolBudget <= 0 ? tx('(budget contesto strumenti esaurito)') : capped.slice(0, Math.min(capped.length, toolBudget));
+				toolBudget -= content.length;
+				msgs.push({ role: 'tool', toolCallId: call.id, name: call.name, content });
 			}
 			if (r.text && !r.text.endsWith('\n')) {
 				text += '\n\n';
@@ -559,8 +578,10 @@ export class AiManager {
 		}
 		ev.onToolStart?.(call.id, tool.describe(args));
 		try {
-			const out = await tool.run(args, ctx);
-			ev.onToolEnd?.(call.id, !/^(Errore|Nota non trovata|L’utente ha rifiutato)/.test(out));
+			const res = await tool.run(args, ctx);
+			const ok = typeof res === 'string' ? !/^(Errore|Error|Nota non trovata|L’utente ha rifiutato)/.test(res) : res.ok;
+			const out = typeof res === 'string' ? res : res.output;
+			ev.onToolEnd?.(call.id, ok);
 			return out;
 		} catch (e) {
 			ev.onToolEnd?.(call.id, false);

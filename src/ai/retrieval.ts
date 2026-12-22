@@ -25,7 +25,8 @@ function stem(w: string): string {
 
 export function tokenize(s: string): string[] {
 	const out: string[] = [];
-	for (const raw of fold(s).split(/[^\p{L}\p{N}]+/u)) {
+	const cleaned = fold(s).replace(/\b(?:l|d|un|dell|all|dall|nell|sull|c|m|t|s|v|n|quell|quest)['’]/gi, '');
+	for (const raw of cleaned.split(/[^\p{L}\p{N}]+/u)) {
 		if (raw.length < 2 || STOP.has(raw)) continue;
 		out.push(stem(raw));
 	}
@@ -41,29 +42,59 @@ export interface Chunk {
 	offset: number;
 }
 
-/** Splits a note into ~maxLen character chunks, preferring heading and paragraph boundaries. */
+/** Splits a note into ~maxLen character chunks, preferring heading and paragraph boundaries (code-fence aware, breadcrumb headings, filtered frontmatter). */
 export function chunkNote(path: string, content: string, maxLen = 1200): Chunk[] {
 	const title = path.split('/').pop()!.replace(/\.md$/i, '');
 	let body = content;
 	let base = 0;
 	const fm = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(content);
-	const fmText = fm ? fm[0].replace(/^---|---$/gm, '').trim() : '';
+	const fmText = fm
+		? fm[0]
+				.replace(/^---|---$/gm, '')
+				.split(/\r?\n/)
+				.filter((l) => !/data:image\/|;base64,/i.test(l) && l.length < 300)
+				.join('\n')
+				.trim()
+		: '';
 	if (fm) {
 		body = content.slice(fm[0].length);
 		base = fm[0].length;
 	}
 	const chunks: Chunk[] = [];
 	const sections: { heading: string; text: string; offset: number }[] = [];
-	const re = /^#{1,6}\s+(.+)$/gm;
+	const stack: { level: number; text: string }[] = [];
 	let last = 0;
 	let heading = '';
-	let m: RegExpExecArray | null;
-	while ((m = re.exec(body))) {
-		if (m.index > last) sections.push({ heading, text: body.slice(last, m.index), offset: base + last });
-		heading = m[1].trim();
-		last = m.index;
+	let inFence = false;
+	let fenceChar = '';
+	let fenceLen = 0;
+	let pos = 0;
+	for (const line of body.split(/(?<=\n)/)) {
+		const trimmed = line.trimStart();
+		const fmLine = /^(`{3,}|~{3,})/.exec(trimmed);
+		if (fmLine) {
+			if (!inFence) {
+				inFence = true;
+				fenceChar = fmLine[1][0];
+				fenceLen = fmLine[1].length;
+			} else if (fmLine[1][0] === fenceChar && fmLine[1].length >= fenceLen && trimmed.slice(fmLine[1].length).trim() === '') {
+				inFence = false;
+			}
+		} else if (!inFence) {
+			const hm = /^(#{1,6})\s+(.+?)\s*$/.exec(line);
+			if (hm) {
+				if (pos > last) sections.push({ heading, text: body.slice(last, pos), offset: base + last });
+				const level = hm[1].length;
+				while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
+				stack.push({ level, text: hm[2].trim() });
+				heading = hm[2].trim();
+				last = pos;
+			}
+		}
+		pos += line.length;
 	}
 	sections.push({ heading, text: body.slice(last), offset: base + last });
+	const overlap = Math.max(80, Math.floor(maxLen * 0.12));
 	for (const s of sections) {
 		if (!s.text.trim()) continue;
 		if (s.text.length <= maxLen) {
@@ -72,20 +103,24 @@ export function chunkNote(path: string, content: string, maxLen = 1200): Chunk[]
 		}
 		let cur = '';
 		let curOff = s.offset;
-		let pos = s.offset;
+		let spos = s.offset;
 		for (const para of s.text.split(/(\n\s*\n)/)) {
 			if (cur.length + para.length > maxLen && cur.trim()) {
 				chunks.push({ path, title, heading: s.heading, text: cur.trim(), offset: curOff });
-				cur = '';
-				curOff = pos;
+				const tail = cur.slice(-overlap);
+				cur = tail;
+				curOff = Math.max(s.offset, spos - tail.length);
 			}
 			if (para.length > maxLen) {
-				for (let i = 0; i < para.length; i += maxLen) {
-					chunks.push({ path, title, heading: s.heading, text: para.slice(i, i + maxLen).trim(), offset: pos + i });
+				const step = Math.max(1, maxLen - overlap);
+				for (let i = 0; i < para.length; i += step) {
+					chunks.push({ path, title, heading: s.heading, text: para.slice(i, i + maxLen).trim(), offset: spos + i });
+					if (i + maxLen >= para.length) break;
 				}
-				curOff = pos + para.length;
+				cur = '';
+				curOff = spos + para.length;
 			} else cur += para;
-			pos += para.length;
+			spos += para.length;
 		}
 		if (cur.trim()) chunks.push({ path, title, heading: s.heading, text: cur.trim(), offset: curOff });
 	}
@@ -109,7 +144,7 @@ export interface Hit {
 
 /** Keyword index (BM25) over note chunks. Works offline with any model. */
 export class LexicalIndex {
-	private files = new Map<string, { mtime: number; chunks: IndexedChunk[] }>();
+	private files = new Map<string, { mtime: number; size?: number; chunks: IndexedChunk[] }>();
 	private df = new Map<string, number>();
 	private totalLen = 0;
 	private count = 0;
@@ -118,15 +153,17 @@ export class LexicalIndex {
 		return this.count;
 	}
 
-	has(path: string, mtime: number) {
-		return this.files.get(path)?.mtime === mtime;
+	has(path: string, mtime: number, size?: number) {
+		const f = this.files.get(path);
+		if (!f || f.mtime !== mtime) return false;
+		return size === undefined || f.size === undefined || f.size === size;
 	}
 
 	paths() {
 		return [...this.files.keys()];
 	}
 
-	set(path: string, mtime: number, content: string) {
+	set(path: string, mtime: number, content: string, size?: number) {
 		this.remove(path);
 		const chunks = chunkNote(path, content).map((c) => {
 			const toks = tokenize(c.title + ' ' + c.heading + ' ' + c.text);
@@ -139,7 +176,7 @@ export class LexicalIndex {
 			this.totalLen += c.len;
 			this.count++;
 		}
-		this.files.set(path, { mtime, chunks });
+		this.files.set(path, { mtime, size, chunks });
 	}
 
 	remove(path: string) {
@@ -207,19 +244,33 @@ export interface VectorStoreData {
 	files: Record<string, { mtime: number; vectors: number[][] }>;
 }
 
-/** Combines keyword and (optional) semantic scores. */
+/** Combines keyword and (optional) semantic hits via Reciprocal Rank Fusion (RRF) with per-note diversity cap (#123). */
 export function mergeHits(lexical: Hit[], semantic: Hit[], k: number): Hit[] {
+	const RRF_K = 60;
 	const key = (h: Hit) => `${h.chunk.path}#${h.chunk.offset}`;
-	const maxL = Math.max(1e-9, ...lexical.map((h) => h.score));
 	const out = new Map<string, Hit>();
-	for (const h of lexical) out.set(key(h), { chunk: h.chunk, score: 0.4 * (h.score / maxL) });
-	for (const h of semantic) {
-		const prev = out.get(key(h));
-		const s = 0.6 * Math.max(0, h.score);
+	lexical.forEach((h, rank) => {
+		const id = key(h);
+		const s = 0.45 / (RRF_K + rank + 1);
+		out.set(id, { chunk: h.chunk, score: s });
+	});
+	semantic.forEach((h, rank) => {
+		const id = key(h);
+		const s = 0.55 / (RRF_K + rank + 1);
+		const prev = out.get(id);
 		if (prev) prev.score += s;
-		else out.set(key(h), { chunk: h.chunk, score: s });
+		else out.set(id, { chunk: h.chunk, score: s });
+	});
+	const perNote = new Map<string, number>();
+	const picked: Hit[] = [];
+	for (const h of [...out.values()].sort((a, b) => b.score - a.score)) {
+		const n = perNote.get(h.chunk.path) ?? 0;
+		if (n >= 3) continue;
+		perNote.set(h.chunk.path, n + 1);
+		picked.push(h);
+		if (picked.length >= k) break;
 	}
-	return [...out.values()].sort((a, b) => b.score - a.score).slice(0, k);
+	return picked;
 }
 
 // ---------------------------------------------------------------- vault index
@@ -239,6 +290,7 @@ export function isExcluded(path: string, exclude: string[]): boolean {
 export class VaultIndex {
 	lex = new LexicalIndex();
 	private dirty = true;
+	private refreshing: Promise<void> | null = null;
 	constructor(
 		private app: App,
 		private opts: () => IndexOptions,
@@ -259,17 +311,28 @@ export class VaultIndex {
 
 	async refresh(): Promise<void> {
 		if (!this.dirty) return;
-		this.dirty = false;
-		const files = this.files();
-		const keep = new Set(files.map((f) => f.path));
-		for (const p of this.lex.paths()) if (!keep.has(p)) this.lex.remove(p);
-		for (const f of files) {
-			if (this.lex.has(f.path, f.stat.mtime)) continue;
-			try {
-				this.lex.set(f.path, f.stat.mtime, await this.app.vault.cachedRead(f));
-			} catch {
-				/* unreadable file */
+		if (this.refreshing) {
+			await this.refreshing;
+			if (!this.dirty) return;
+		}
+		this.refreshing = (async () => {
+			this.dirty = false;
+			const files = this.files();
+			const keep = new Set(files.map((f) => f.path));
+			for (const p of this.lex.paths()) if (!keep.has(p)) this.lex.remove(p);
+			for (const f of files) {
+				if (this.lex.has(f.path, f.stat.mtime, f.stat.size)) continue;
+				try {
+					this.lex.set(f.path, f.stat.mtime, await this.app.vault.cachedRead(f), f.stat.size);
+				} catch {
+					/* unreadable file */
+				}
 			}
+		})();
+		try {
+			await this.refreshing;
+		} finally {
+			this.refreshing = null;
 		}
 	}
 
@@ -279,12 +342,13 @@ export class VaultIndex {
 	}
 }
 
-/** Formats retrieved chunks as context for the model. */
+/** Formats retrieved chunks as context for the model, neutralizing closing </nota> prompt injection (#102). */
 export function formatContext(hits: Hit[], maxChars = 12000): string {
 	let out = '';
+	const esc = (s: string) => s.replace(/<\/(nota)\b/gi, '<\\/$1');
 	for (const h of hits) {
 		const c = h.chunk;
-		const block = tx('<nota percorso="{0}"{1}>\n{2}\n</nota>\n\n', c.path, c.heading ? tx(' sezione="{0}"', c.heading.replace(/"/g, "'")) : '', c.text);
+		const block = tx('<nota percorso="{0}"{1}>\n{2}\n</nota>\n\n', c.path.replace(/"/g, "'"), c.heading ? tx(' sezione="{0}"', c.heading.replace(/"/g, "'")) : '', esc(c.text));
 		if (out.length + block.length > maxChars) break;
 		out += block;
 	}

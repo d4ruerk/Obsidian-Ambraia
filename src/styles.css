@@ -1379,6 +1379,25 @@ body.theme-dark .ambraia-cal-event { background: #2a2a2a; }
 .ambraia-ai-send { width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--interactive-accent); color: var(--text-on-accent); cursor: pointer; flex: none; }
 .ambraia-ai-send svg { width: 16px; height: 16px; }
 .ambraia-ai-send.is-busy { background: var(--text-normal); }
+.is-mobile .ambraia-ai-composer-bar,
+.is-phone .ambraia-ai-composer-bar { flex-direction: column; align-items: stretch; gap: 6px; padding: 4px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+.is-mobile .ambraia-ai-bar-left,
+.is-phone .ambraia-ai-bar-left { flex-wrap: wrap; overflow: visible; gap: 6px; }
+.is-mobile .ambraia-ai-bar-left select,
+.is-phone .ambraia-ai-bar-left select { max-width: 100%; height: 34px; flex: 1 1 120px; }
+.is-mobile .ambraia-ai-bar-right,
+.is-phone .ambraia-ai-bar-right { width: 100%; justify-content: flex-end; gap: 6px; }
+.is-mobile .ambraia-ai-bar-right .clickable-icon,
+.is-phone .ambraia-ai-bar-right .clickable-icon,
+.is-mobile .ambraia-ai-send,
+.is-phone .ambraia-ai-send { width: 38px; height: 38px; }
+.is-mobile .ambraia-auth-actions,
+.is-phone .ambraia-auth-actions { width: 100%; }
+.is-mobile .ambraia-auth-actions button,
+.is-phone .ambraia-auth-actions button { flex: 1 1 0; min-height: 36px; }
+@media (prefers-reduced-motion: reduce) {
+	.ambraia-spin, .ambraia-ai-spin, .ambraia-pair-pulse, .ambraia-ai-thinking-live { animation: none !important; }
+}
 
 /* ---------- setup wizard */
 .ambraia-ai-setup { width: min(640px, 94vw); }
@@ -1626,10 +1645,10 @@ body.ambraia-link-icons .ambraia-link-icon + .cm-hmd-internal-link { font-weight
 }
 .ambraia-set-group .setting-item { padding: 10px 0; }
 .ambraia-sub-setting.ambraia-sub-setting { padding-left: 1.25em; border-top: none; padding-top: 4px; }
-.ambraia-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--ob-gray-bg); flex-wrap: wrap; }
-.ambraia-seg button { height: 26px; padding: 0 10px; border-radius: 6px; border: none; background: transparent; box-shadow: none; color: var(--text-muted); font-size: var(--font-ui-smaller); cursor: pointer; white-space: nowrap; }
+.ambraia-seg { display: flex; width: 100%; gap: 4px; padding: 3px; border-radius: 9px; background: var(--ob-gray-bg); flex-wrap: nowrap; box-sizing: border-box; }
+.ambraia-seg button { flex: 1 1 0; min-width: 0; height: 30px; padding: 0 10px; border-radius: 6px; border: none; background: transparent; box-shadow: none; color: var(--text-muted); font-size: var(--font-ui-smaller); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ambraia-seg button:hover { color: var(--text-normal); }
-.ambraia-seg button.is-active { background: var(--background-primary); color: var(--text-normal); font-weight: 500; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), 0 0 0 1px var(--ob-border); }
+.ambraia-seg button.is-active { background: var(--background-primary); color: var(--text-normal); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), 0 0 0 1px var(--ob-border); }
 .ambraia-settings-adv { margin: 0 0 14px; border-radius: 10px; }
 .ambraia-settings-adv > summary { cursor: pointer; color: var(--text-muted); padding: 6px 4px; font-size: var(--font-ui-small); list-style: none; display: flex; align-items: center; gap: 6px; }
 .ambraia-settings-adv > summary::-webkit-details-marker { display: none; }
@@ -2017,7 +2036,7 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 		border-radius: 8px;
 		box-sizing: border-box;
 	}
-	.ambraia-settings.ambraia-settings .setting-item-control button {
+	.ambraia-settings.ambraia-settings .setting-item-control button:not(.ambraia-seg button) {
 		min-height: 36px;
 		padding: 0 14px;
 		border-radius: 8px;
@@ -2025,6 +2044,17 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
+	}
+	.ambraia-settings.ambraia-settings .ambraia-seg {
+		display: flex;
+		width: 100%;
+		flex-wrap: nowrap;
+	}
+	.ambraia-settings.ambraia-settings .ambraia-seg button {
+		flex: 1 1 0;
+		min-width: 0;
+		min-height: 34px;
+		padding: 0 8px;
 	}
 	.ambraia-target-head {
 		flex-wrap: wrap;
@@ -2120,11 +2150,11 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 .ambraia-set-tabs {
 	position: relative; isolation: isolate;
 	display: flex; gap: 6px; padding: 5px; width: 100%; max-width: 100%;
-	overflow-x: auto; scrollbar-width: none; touch-action: pan-x pan-y; overscroll-behavior-x: contain;
+	overflow-x: auto; scrollbar-width: none; touch-action: pan-x; overscroll-behavior-x: contain;
 	-webkit-overflow-scrolling: touch;
 	scroll-behavior: smooth;
 	border-radius: 18px;
-	background: color-mix(in srgb, var(--background-secondary) 72%, transparent);
+	background: color-mix(in srgb, var(--background-secondary) 88%, transparent);
 	backdrop-filter: blur(22px) saturate(185%);
 	-webkit-backdrop-filter: blur(22px) saturate(185%);
 	border: 1px solid rgba(255, 255, 255, 0.14);
@@ -2143,7 +2173,7 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 .ambraia-set-tabs::-webkit-scrollbar { display: none; }
 .ambraia-set-tab.ambraia-set-tab {
 	--ambraia-tab-accent: var(--interactive-accent);
-	position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: 1 1 0;
+	position: relative; z-index: 2; display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: 1 1 0;
 	height: 42px; padding: 0 18px; border-radius: 13px; border: none; box-shadow: none;
 	background: transparent; color: var(--text-muted); cursor: pointer; white-space: nowrap;
 	font-size: var(--font-ui-medium, 14px); font-weight: 500;
@@ -2168,11 +2198,9 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 /* Apple Liquid Glass lens under active/dragged tab */
 .ambraia-set-tabs-glider {
 	--ambraia-glider-accent: var(--interactive-accent);
-	position: absolute; z-index: 0; top: 5px; bottom: 5px; left: 0; width: 0;
+	position: absolute; z-index: 1; top: 5px; bottom: 5px; left: 0; width: 0;
 	border-radius: 13px; pointer-events: none;
-	background: linear-gradient(180deg, rgba(255, 255, 255, 0.75) 0%, color-mix(in srgb, var(--ambraia-glider-accent) 12%, rgba(255, 255, 255, 0.5)) 100%);
-	backdrop-filter: blur(16px) saturate(190%);
-	-webkit-backdrop-filter: blur(16px) saturate(190%);
+	background: linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, color-mix(in srgb, var(--ambraia-glider-accent) 14%, rgba(255, 255, 255, 0.68)) 100%);
 	box-shadow:
 		inset 0 1px 0 rgba(255, 255, 255, 0.85),
 		0 0 0 1px color-mix(in srgb, var(--ambraia-glider-accent) 34%, rgba(0, 0, 0, 0.08)),
@@ -2185,11 +2213,11 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 	will-change: transform, width;
 }
 .theme-dark .ambraia-set-tabs-glider {
-	background: linear-gradient(180deg, color-mix(in srgb, var(--ambraia-glider-accent) 22%, rgba(255, 255, 255, 0.14)) 0%, color-mix(in srgb, var(--ambraia-glider-accent) 14%, rgba(28, 30, 36, 0.72)) 100%);
+	background: color-mix(in srgb, var(--ambraia-glider-accent) 22%, var(--background-primary));
 	box-shadow:
-		inset 0 1px 0 rgba(255, 255, 255, 0.28),
-		0 0 0 1px color-mix(in srgb, var(--ambraia-glider-accent) 42%, rgba(255, 255, 255, 0.1)),
-		0 6px 18px -2px color-mix(in srgb, var(--ambraia-glider-accent) 28%, rgba(0, 0, 0, 0.48));
+		inset 0 1px 0 rgba(255, 255, 255, 0.18),
+		0 0 0 1px color-mix(in srgb, var(--ambraia-glider-accent) 45%, rgba(255, 255, 255, 0.1)),
+		0 6px 18px -2px rgba(0, 0, 0, 0.36);
 }
 .ambraia-set-tabs-glider[data-section='general'] { --ambraia-glider-accent: #3b82f6; }
 .ambraia-set-tabs-glider[data-section='editor'] { --ambraia-glider-accent: #a855f7; }
@@ -2211,19 +2239,22 @@ body.ambraia-theme .canvas-controls .canvas-control-group { border-radius: 8px; 
 html /* phones: icons + labels, the bar scrolls sideways smoothly */
 .is-mobile.is-mobile .ambraia-set-tabs-wrap,
 .is-phone.is-phone .ambraia-set-tabs-wrap {
-	margin: 14px 0 16px 0;
-	padding: 6px 0;
-	position: relative;
-	z-index: 30;
+	margin: 0 0 14px 0;
+	padding: 8px 0;
+	position: sticky;
+	top: 0;
+	z-index: 20;
+	background: var(--background-primary);
 	justify-content: flex-start;
 }
 .is-mobile.is-mobile .ambraia-set-tabs,
 .is-phone.is-phone .ambraia-set-tabs {
-	touch-action: pan-x pan-y;
+	touch-action: pan-x;
+	-webkit-overflow-scrolling: touch;
 	pointer-events: auto;
 	position: relative;
-	z-index: 31;
-	width: auto;
+	z-index: 21;
+	width: 100%;
 	max-width: 100%;
 }
 .is-mobile.is-mobile .ambraia-set-tab,
@@ -2234,10 +2265,20 @@ html /* phones: icons + labels, the bar scrolls sideways smoothly */
 	padding: 0 14px;
 	gap: 6px;
 	font-size: 14px;
-	touch-action: manipulation;
 	pointer-events: auto;
 	cursor: pointer;
 	-webkit-tap-highlight-color: transparent;
+	transform: translateZ(0);
+}
+.is-mobile.is-mobile .ambraia-set-tab.is-active,
+.is-phone.is-phone .ambraia-set-tab.is-active {
+	color: var(--text-normal);
+	font-weight: 700;
+}
+.is-mobile.is-mobile .ambraia-set-tabs-glider,
+.is-phone.is-phone .ambraia-set-tabs-glider {
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
 }
 .is-mobile.is-mobile .ambraia-set-tab-icon svg,
 .is-phone.is-phone .ambraia-set-tab-icon svg {
@@ -2247,11 +2288,11 @@ html /* phones: icons + labels, the bar scrolls sideways smoothly */
 @media (max-width: 600px) {
 	.vertical-tab-content.vertical-tab-content.ambraia-settings,
 	.modal.modal.mod-settings .vertical-tab-content.ambraia-settings {
-		padding-top: max(54px, calc(var(--header-height, 48px) + 14px));
+		padding-top: max(72px, calc(var(--header-height, 56px) + env(safe-area-inset-top, 0px) + 12px));
 	}
 	.ambraia-set-tabs-wrap.ambraia-set-tabs-wrap {
-		margin: 12px 0 16px 0;
-		padding: 4px 0;
+		margin: 0 0 14px 0;
+		padding: 6px 0;
 		justify-content: flex-start;
 	}
 	.ambraia-set-tab.ambraia-set-tab {
@@ -2283,7 +2324,9 @@ body.ambraia-settings-hover .tooltip { display: none; }
 .ambraia-set-footer-link svg { width: 13px; height: 13px; }
 .ambraia-set-footer-link.ambraia-donate .ambraia-set-footer-link-icon { color: var(--color-red, #e5484d); }
 @media (max-width: 560px) { .ambraia-set-footer-links { margin-left: 0; } }
-.ambraia-set-reset { margin-top: 18px; border-top: 1px solid var(--background-modifier-border); padding-top: 14px; }
+.ambraia-set-reset { margin-top: 18px; }
+.ambraia-settings-status-link { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.ambraia-sr-only { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
 /* ------------------------------------------------------------------ brand marks */
 /* every mark in one colour (the service's) on a lightly tinted badge */
@@ -2580,7 +2623,7 @@ body:not(.is-mobile) .mod-right-split.mod-right-split .ambraia-ai-composer { mar
 .ambraia-calv-head .ambraia-calv-title { grid-column: 2 / span 5; justify-content: center; min-width: 0; }
 .ambraia-calv-head.has-weeks .ambraia-calv-title { grid-column: 3 / span 5; }
 .ambraia-calv-head .ambraia-calv-next { grid-column: 7; justify-self: center; }
-.ambraia-calv-head.has-weeks .ambraia-calv-next { grid-column: 9; }
+.ambraia-calv-head.has-weeks .ambraia-calv-next { grid-column: 8; }
 .ambraia-calv-head .ambraia-calv-btn { width: 28px; padding: 0; }
 .ambraia-calv-month { justify-content: center; max-width: 100%; overflow: hidden; }
 .ambraia-calv-month-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3034,12 +3077,12 @@ input.is-invalid.is-invalid {
 	height: 7px;
 	border-radius: 50%;
 	background: currentColor;
-	animation: ambraia-pulse 1.5s ease-in-out infinite;
+	animation: ambraia-pair-pulse 1.5s ease-in-out infinite;
 }
 .ambraia-pair-live.is-expired .ambraia-pair-pulse {
 	animation: none;
 }
-@keyframes ambraia-pulse {
+@keyframes ambraia-pair-pulse {
 	0%, 100% { opacity: 1; transform: scale(1); }
 	50% { opacity: 0.4; transform: scale(0.85); }
 }
@@ -3357,6 +3400,45 @@ body.is-mobile.is-mobile .notice-container {
 	flex-direction: column;
 	align-items: flex-start;
 	max-width: calc(100vw - 24px);
+}
+
+/* Numbered task list badges (1.1.4) */
+.ambraia-numtask-badge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 1.5em;
+	height: 1.4em;
+	padding: 0 0.42em;
+	margin-right: 0.42em;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 999px;
+	background: var(--background-secondary);
+	color: var(--text-normal);
+	font-size: 0.78em;
+	font-weight: 600;
+	line-height: 1;
+	vertical-align: middle;
+	cursor: pointer;
+	transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.ambraia-numtask-badge:hover {
+	border-color: var(--interactive-accent);
+	color: var(--interactive-accent);
+}
+.ambraia-numtask-badge:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
+}
+.ambraia-numtask-badge.is-checked {
+	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+.ambraia-img-opt-log {
+	margin: 12px 0;
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
 }
 
 

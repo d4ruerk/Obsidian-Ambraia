@@ -101,13 +101,17 @@ export class LiveServer {
 	async onMessage(relay: Relay, m: RelayMessage) {
 		if (this.handled.has(m.id)) return;
 		this.handled.add(m.id);
-		if (this.handled.size > 5000) this.handled.clear();
+		if (this.handled.size > 5000) {
+			const oldest = this.handled.values().next().value;
+			if (oldest !== undefined) this.handled.delete(oldest);
+		}
 		if (Date.now() - m.time * 1000 > MAX_AGE) return;
 		const w = this.watches().find((x) => x.topic === m.topic && x.rec.relay === relay.base);
 		if (!w) return;
 		const body = await relay.body(m);
 		if (!body) return;
-		const secret = unb64u(w.rec.secret)!;
+		const secret = unb64u(w.rec.secret);
+		if (!secret) return;
 		const keys = liveKeys(secret);
 		const req = openRequest(keys, body);
 		if (!req) return; // not made with this link: nothing to say
@@ -115,7 +119,10 @@ export class LiveServer {
 		// the record may have changed while waiting
 		const rec = this.store.live().find((r) => r.id === w.rec.id);
 		if (!rec) return;
-		const profile = rec.profiles.find((p) => proofMatches(unb64u(p.k1)!, req)) ?? null;
+		const profile = rec.profiles.find((p) => {
+			const k1 = unb64u(p.k1);
+			return !!k1 && proofMatches(k1, req);
+		}) ?? null;
 		if (req.op === 'save' && profile) {
 			// one device applies a change: the others see the answer already given and stay quiet
 			await new Promise((r) => window.setTimeout(r, this.host.saveDelay?.() ?? 300 + Math.random() * 2500));

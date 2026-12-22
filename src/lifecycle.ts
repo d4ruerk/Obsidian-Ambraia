@@ -24,8 +24,8 @@ export async function afterUnload(plugin: AmbraiaPlugin, wait: (ms: number) => P
 	for (const ms of CHECKS) {
 		await wait(ms);
 		if (await gone()) {
-			// confirmed a moment later: an update rewriting the folder never leaves it missing this long
-			await wait(500);
+			// confirmed 2.5s later: a slow mobile update rewriting the folder never leaves it missing this long (#266)
+			await wait(2500);
 			removed = await gone();
 			break;
 		}

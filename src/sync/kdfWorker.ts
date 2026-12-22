@@ -22,6 +22,7 @@ export async function deriveArgon2id(passwordBytes: Uint8Array, salt: Uint8Array
 	if (code && typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
 		let url = '';
 		let worker: Worker | null = null;
+		let workerStarted = false;
 		try {
 			const blob = new Blob([code], { type: 'application/javascript' });
 			url = URL.createObjectURL(blob);
@@ -30,20 +31,30 @@ export async function deriveArgon2id(passwordBytes: Uint8Array, salt: Uint8Array
 			const pwCopy = new Uint8Array(passwordBytes);
 			const saltCopy = new Uint8Array(salt);
 			const result = await new Promise<Uint8Array>((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error('KDF worker timeout')), 45_000);
+				const done = (fn: () => void) => {
+					clearTimeout(timer);
+					fn();
+				};
 				worker!.onmessage = (ev: MessageEvent<{ id: number; ok: boolean; key?: Uint8Array; error?: string }>) => {
 					if (!ev.data || ev.data.id !== id) return;
-					if (ev.data.ok && ev.data.key) resolve(new Uint8Array(ev.data.key));
-					else reject(new Error(ev.data.error ?? 'KDF worker failed'));
+					done(() => {
+						if (ev.data.ok && ev.data.key) resolve(new Uint8Array(ev.data.key));
+						else reject(new Error(ev.data.error ?? 'KDF worker failed'));
+					});
 				};
-				worker!.onerror = (err) => reject(new Error(err.message || 'KDF worker error'));
+				worker!.onerror = (err) => done(() => reject(new Error(err.message || 'KDF worker error')));
+				worker!.onmessageerror = () => done(() => reject(new Error('KDF worker message error')));
 				worker!.postMessage(
 					{ id, password: pwCopy, salt: saltCopy, m: params.m, t: params.t, p: params.p, dkLen },
 					[pwCopy.buffer, saltCopy.buffer],
 				);
+				workerStarted = true;
 			});
 			return result;
-		} catch {
-			// Fall back to main-thread chunked execution if Blob Worker is blocked by CSP or environment.
+		} catch (e) {
+			// Fall back to main-thread chunked execution only when Blob Worker cannot be created (e.g. CSP/test env) (#55).
+			if (workerStarted && e instanceof Error && e.message === 'KDF worker timeout') throw e;
 		} finally {
 			try {
 				worker?.terminate();

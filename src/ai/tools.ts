@@ -29,10 +29,27 @@ export interface Tool {
 	available?(plugin: AmbraiaPlugin): boolean;
 	/** Short Italian description of a call, shown in the chat. */
 	describe(args: Record<string, unknown>): string;
-	run(args: Record<string, unknown>, ctx: ToolContext): Promise<string>;
+	run(args: Record<string, unknown>, ctx: ToolContext): Promise<string | { ok: boolean; output: string }>;
 }
 
 const MAX_READ = 14000;
+
+function isPathAllowed(plugin: AmbraiaPlugin, path: string, ctx?: ToolContext): boolean {
+	const p = normalizePath(path);
+	if (!p || p === '.obsidian' || p.startsWith('.obsidian/')) return false;
+	const ex = plugin.ai.excludedFolders();
+	if (ex.some((e) => {
+		const x = e.replace(/^\/+|\/+$/g, '').toLowerCase();
+		const pl = p.toLowerCase();
+		return !!x && (pl === x || pl.startsWith(x + '/'));
+	})) return false;
+	if (ctx?.scope && !ctx.scope(p)) return false;
+	return true;
+}
+
+function assertPathAllowed(plugin: AmbraiaPlugin, path: string, ctx?: ToolContext): string | null {
+	return isPathAllowed(plugin, path, ctx) ? null : tx('Accesso negato: il percorso “{0}” è escluso o fuori dall’ambito del progetto.', path);
+}
 
 function resolveNote(plugin: AmbraiaPlugin, p: string): TFile | null {
 	if (!p) return null;
@@ -56,7 +73,7 @@ async function ensureFolder(plugin: AmbraiaPlugin, path: string) {
 	let cur = '';
 	for (const part of dir.split('/')) {
 		cur = cur ? `${cur}/${part}` : part;
-		if (!app.vault.getAbstractFileByPath(cur)) await app.vault.createFolder(cur);
+		if (!app.vault.getAbstractFileByPath(cur)) await app.vault.createFolder(cur).catch(() => undefined);
 	}
 }
 
@@ -95,7 +112,9 @@ export function buildTools(plugin: AmbraiaPlugin): Tool[] {
 			run: async (a, ctx) => {
 				const f = resolveNote(plugin, str(a.path));
 				if (!f) return tx('Nota non trovata: {0}', a.path);
-				if (!isReadable(f)) return tx('Non so leggere i file .{0}.', f.extension);
+				const denied = assertPathAllowed(plugin, f.path, ctx);
+				if (denied) return { ok: false, output: denied };
+				if (!isReadable(f)) return { ok: false, output: tx('Non so leggere i file .{0}.', f.extension) };
 				ctx.touched.add(f.path);
 				const c = await fileText(app, f);
 				return tx('Percorso: {0}\n\n{1}', f.path, c.length > MAX_READ ? c.slice(0, MAX_READ) + tx('\n…(troncato)') : c);
@@ -108,12 +127,14 @@ export function buildTools(plugin: AmbraiaPlugin): Tool[] {
 				parameters: obj({ folder: { type: 'string', description: tx('Percorso della cartella') } }),
 			},
 			describe: (a) => tx('Guardo la cartella “{0}”', a.folder || '/'),
-			run: async (a) => {
+			run: async (a, ctx) => {
 				const p = str(a.folder).replace(/^\/+|\/+$/g, '');
+				if (p && !isPathAllowed(plugin, p, ctx)) return { ok: false, output: assertPathAllowed(plugin, p, ctx)! };
 				const f = p ? app.vault.getAbstractFileByPath(p) : app.vault.getRoot();
-				if (!(f instanceof TFolder)) return tx('Cartella non trovata: {0}', p);
+				if (!(f instanceof TFolder)) return { ok: false, output: tx('Cartella non trovata: {0}', p) };
 				const lines = f.children
 					.slice()
+					.filter((c) => isPathAllowed(plugin, c.path, ctx))
 					.sort((x, y) => x.name.localeCompare(y.name))
 					.slice(0, 300)
 					.map((c) => (c instanceof TFolder ? `📁 ${c.path}/` : `📄 ${c.path}`));
@@ -135,6 +156,8 @@ export function buildTools(plugin: AmbraiaPlugin): Tool[] {
 				const tasks = await plugin.tasksOn(d.format('YYYY-MM-DD'));
 				const taskText = tasks.length ? tx('\n\nAttività con scadenza in questa data:\n') + tasks.map((t) => `- [${t.done ? 'x' : ' '}] ${t.text} (${t.file.path})`).join('\n') : '';
 				if (!f) return tx('Non esiste ancora una nota del giorno per {0}.{1}', d.format('YYYY-MM-DD'), taskText);
+				const denied = assertPathAllowed(plugin, f.path, ctx);
+				if (denied) return { ok: false, output: denied };
 				ctx.touched.add(f.path);
 				return tx('Percorso: {0}\n\n{1}{2}', f.path, (await app.vault.cachedRead(f)).slice(0, MAX_READ), taskText);
 			},
@@ -149,9 +172,11 @@ export function buildTools(plugin: AmbraiaPlugin): Tool[] {
 			describe: (a) => tx('Creo la nota “{0}”', a.path ?? ''),
 			run: async (a, ctx) => {
 				let p = normalizePath(str(a.path).trim());
-				if (!p) return tx('Percorso mancante.');
+				if (!p) return { ok: false, output: tx('Percorso mancante.') };
 				if (!/\.md$/i.test(p)) p += '.md';
-				if (app.vault.getAbstractFileByPath(p)) return tx('Esiste già una nota in {0}. Usa append_to_note o edit_note.', p);
+				const denied = assertPathAllowed(plugin, p, ctx);
+				if (denied) return { ok: false, output: denied };
+				if (app.vault.getAbstractFileByPath(p)) return { ok: false, output: tx('Esiste già una nota in {0}. Usa append_to_note o edit_note.', p) };
 				const content = str(a.content);
 				if (!(await ctx.confirm(tx('Creare la nota “{0}”?', p), preview(content)))) return tx('L’utente ha rifiutato la creazione.');
 				await ensureFolder(plugin, p);
@@ -177,8 +202,10 @@ export function buildTools(plugin: AmbraiaPlugin): Tool[] {
 					if (!(await ctx.confirm(tx('Aggiungere alla nota di oggi?'), preview(content)))) return tx('L’utente ha rifiutato la modifica.');
 					f = await createPeriodic(app, dailyConfig(app, plugin.settings), moment());
 				} else {
-					if (!f) return tx('Nota non trovata: {0}', raw);
-					if (!(await ctx.confirm(tx('Aggiungere testo a “{0}”?', f.basename), preview(content)))) return tx('L’utente ha rifiutato la modifica.');
+					if (!f) return { ok: false, output: tx('Nota non trovata: {0}', raw) };
+					const denied = assertPathAllowed(plugin, f.path, ctx);
+					if (denied) return { ok: false, output: denied };
+					if (!(await ctx.confirm(tx('Aggiungere testo a “{0}”?', f.basename), preview(content)))) return { ok: false, output: tx('L’utente ha rifiutato la modifica.') };
 				}
 				await app.vault.process(f, (d) => d.replace(/\s*$/, '') + (d.trim() ? '\n\n' : '') + content + '\n');
 				await markAiContent(app, f, plugin.settings.aiMarkOutput);
@@ -201,25 +228,34 @@ export function buildTools(plugin: AmbraiaPlugin): Tool[] {
 			describe: (a) => tx('Modifico “{0}”', a.path ?? ''),
 			run: async (a, ctx) => {
 				const f = resolveNote(plugin, str(a.path));
-				if (!f) return tx('Nota non trovata: {0}', a.path);
-				const find = str(a.find);
-				const rep = str(a.replace);
+				if (!f) return { ok: false, output: tx('Nota non trovata: {0}', a.path) };
+				const denied = assertPathAllowed(plugin, f.path, ctx);
+				if (denied) return { ok: false, output: denied };
+				const findRaw = str(a.find);
+				const repRaw = str(a.replace);
 				const cur = await app.vault.read(f);
-				if (!find) return tx('Il campo find è vuoto.');
-				const first = cur.indexOf(find);
-				if (first < 0) return tx('Testo da sostituire non trovato: rileggi la nota e copia il brano esatto.');
-				if (cur.indexOf(find, first + 1) >= 0) return tx('Il testo compare più volte: includi più contesto in find.');
-				if (!(await ctx.confirm(tx('Modificare “{0}”?', f.basename), `− ${preview(find, 600)}\n\n+ ${preview(rep, 600)}`))) return tx('L’utente ha rifiutato la modifica.');
+				const hasCrlf = cur.includes('\r\n');
+				const norm = (s: string) => s.replace(/\r\n/g, '\n');
+				const find = norm(findRaw);
+				const rep = norm(repRaw);
+				const curNorm = norm(cur);
+				if (!find) return { ok: false, output: tx('Il campo find è vuoto.') };
+				const first = curNorm.indexOf(find);
+				if (first < 0) return { ok: false, output: tx('Testo da sostituire non trovato: rileggi la nota e copia il brano esatto.') };
+				if (curNorm.indexOf(find, first + 1) >= 0) return { ok: false, output: tx('Il testo compare più volte: includi più contesto in find.') };
+				if (!(await ctx.confirm(tx('Modificare “{0}”?', f.basename), `− ${preview(find, 600)}\n\n+ ${preview(rep, 600)}`))) return { ok: false, output: tx('L’utente ha rifiutato la modifica.') };
 				let ok = false;
 				await app.vault.process(f, (d) => {
-					const i = d.indexOf(find);
-					if (i < 0 || d.indexOf(find, i + 1) >= 0) return d;
+					const dNorm = norm(d);
+					const i = dNorm.indexOf(find);
+					if (i < 0 || dNorm.indexOf(find, i + 1) >= 0) return d;
 					ok = true;
-					return d.slice(0, i) + rep + d.slice(i + find.length);
+					const out = dNorm.slice(0, i) + rep + dNorm.slice(i + find.length);
+					return hasCrlf ? out.replace(/\n/g, '\r\n') : out;
 				});
 				if (ok) await markAiContent(app, f, plugin.settings.aiMarkOutput);
 				ctx.touched.add(f.path);
-				return ok ? tx('Nota modificata: {0}', f.path) : tx('La nota è cambiata nel frattempo, modifica non applicata.');
+				return ok ? tx('Nota modificata: {0}', f.path) : { ok: false, output: tx('La nota è cambiata nel frattempo, modifica non applicata.') };
 			},
 		},
 		{
@@ -267,7 +303,7 @@ export function buildTools(plugin: AmbraiaPlugin): Tool[] {
 			available: (p) => p.settings.aiMemory,
 			describe: () => tx('Aggiorno la memoria'),
 			run: async (a, ctx) => {
-				const fact = str(a.fact).trim();
+				const fact = str(a.fact).trim().slice(0, 500);
 				if (!fact) return tx('Niente da ricordare.');
 				const f = await remember(app, plugin.settings.aiMemoryFile, fact, moment().format('YYYY-MM-DD'));
 				ctx.touched.add(f.path);

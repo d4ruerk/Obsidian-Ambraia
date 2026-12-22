@@ -213,8 +213,8 @@ export function padmeSize(len: number): number {
 	const e = Math.floor(Math.log2(n));
 	const s = Math.floor(Math.log2(e)) + 1;
 	const lastBits = e - s;
-	const bitMask = (1 << lastBits) - 1;
-	return (n + bitMask) & ~bitMask;
+	const step = 2 ** lastBits;
+	return Math.ceil(n / step) * step;
 }
 
 // ------------------------------------------------------------------ Keyfile v2 (.ambraia-vault.json)
@@ -274,6 +274,7 @@ export async function createVaultKeyfileV2(
 	password: string,
 	opts: { vaultId?: string; dek?: Uint8Array; kdf?: Argon2Kdf; kid?: string } = {},
 ): Promise<{ keyfile: KeyfileV2; dek: Uint8Array }> {
+	if (typeof password !== 'string' || password.length === 0) throw new IntegrityError('Empty password');
 	const vaultId = opts.vaultId ?? randomHex(16);
 	if (!/^[a-f0-9]{32}$/.test(vaultId)) throw new IntegrityError('Invalid vaultId');
 	const dek = opts.dek ? new Uint8Array(opts.dek) : rnd(32);
@@ -368,12 +369,14 @@ export async function unlockVaultKeyfileV2(k: KeyfileV2, password: string): Prom
 		wrapCommitKey = okm.subarray(32, 64);
 		const expectedCommit = await hmacSha256(wrapCommitKey, concat(aad, wrapNonce, wrapCt));
 		if (!constantTimeEqual(commit, expectedCommit)) throw new WrongKeyError('wrong-key');
-		const dek = xchacha20poly1305(wrapKey, wrapNonce, aad).decrypt(wrapCt);
+		let dek: Uint8Array;
+		try {
+			dek = xchacha20poly1305(wrapKey, wrapNonce, aad).decrypt(wrapCt);
+		} catch {
+			throw new WrongKeyError('wrong-key');
+		}
 		if (dek.length !== 32) throw new WrongKeyError('wrong-key');
 		return new Uint8Array(dek);
-	} catch (e) {
-		if (e instanceof WrongKeyError) throw e;
-		throw new WrongKeyError('wrong-key');
 	} finally {
 		zeroize(pwBytes, kek, okm, wrapKey, wrapCommitKey);
 	}
@@ -477,7 +480,7 @@ export async function encryptBlobV2(
 		const header = concat(headerPrefix, keyCommit);
 		const aad = concat(header, te.encode(vaultId));
 		const ct = xchacha20poly1305(fileEncKey, nonce, aad).encrypt(plain);
-		return { objectId: objectIdHex, data: own(concat(header, ct)).buffer };
+		return { objectId: objectIdHex, data: concat(header, ct).buffer as ArrayBuffer };
 	} finally {
 		zeroize(plain, fileEncKey, fileCommitKey);
 	}
@@ -493,6 +496,7 @@ export async function decryptBlobV2(
 	if (d.length < ABX2_HEADER_LEN + 16) throw new IntegrityError('Truncated ABX2 blob');
 	if (MAGIC_V2.some((m, i) => d[i] !== m)) throw new IntegrityError('Not an ABX2 blob');
 	if (d[4] !== SUITE_V2) throw new IntegrityError(`Unsupported ABX2 suite ${d[4]}`);
+	if ((d[5] & ~FLAG_PADDED) !== 0) throw new IntegrityError(`Unsupported ABX2 flags ${d[5]}`);
 
 	const objectIdBytes = d.subarray(6, 22);
 	const objectIdHex = bytesToHex(objectIdBytes);
@@ -642,11 +646,11 @@ export async function openWithKey<T>(key: Uint8Array, r: SealedRecord, aad: stri
 	try {
 		if (r.v === 2) {
 			const pt = xchacha20poly1305(key, unb64(r.iv), te.encode(aad)).decrypt(unb64(r.ct));
-			return JSON.parse(td.decode(pt)) as T;
+			return JSON.parse(tdStrict.decode(pt)) as T;
 		}
 		if (r.v === 1) {
 			const pt = await subtle().decrypt({ name: 'AES-GCM', iv: own(unb64(r.iv)), additionalData: te.encode(aad) }, await aesKey(key, 'AES-GCM'), own(unb64(r.ct)));
-			return JSON.parse(td.decode(pt)) as T;
+			return JSON.parse(tdStrict.decode(pt)) as T;
 		}
 		return null;
 	} catch {
@@ -721,6 +725,10 @@ export async function unlockKeyfileLegacy(k: KeyfileV1, password: string): Promi
 		JSON.stringify([k.format, k.v, k.alg, k.names, k.kdf.type === 'argon2id' ? [k.kdf.m, k.kdf.t, k.kdf.p] : [k.kdf.i], k.salt, k.kid]),
 	);
 	const w = unb64(k.wrap);
+	if (w.length < 28) {
+		zeroize(pw, kek);
+		throw new IntegrityError('Truncated legacy keyfile wrap');
+	}
 	try {
 		const dek = new Uint8Array(await subtle().decrypt({ name: 'AES-GCM', iv: w.slice(0, 12), additionalData: aad }, await aesKey(kek, 'AES-GCM'), w.slice(12)));
 		if (dek.length !== 32) throw new Error('len');

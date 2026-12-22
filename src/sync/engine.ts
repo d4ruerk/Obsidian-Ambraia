@@ -164,7 +164,11 @@ export class SyncEngine {
 		for (const id of Object.keys(remote)) {
 			if (id === rootId) continue;
 			const p = resolve(id, 0);
-			if (p === null || p === '') continue;
+			if (p === null || p === '') {
+				// Prune unreachable orphans left after remote folder removal (#236)
+				delete remote[id];
+				continue;
+			}
 			this.idToPath.set(id, p);
 			const arr = this.pathToIds.get(p);
 			if (arr) arr.push(id);
@@ -294,14 +298,18 @@ export class SyncEngine {
 		const localHash = md5(localData);
 		if (remoteHash === localHash) {
 			const st = await this.local.stat(a.path);
-			base[a.path] = { id: a.remote.id, isFolder: false, md5: localHash, rev: a.remote.rev, mtime: st?.mtime, size: st?.size };
+			const sha = await crypto.subtle.digest('SHA-256', new Uint8Array(localData)).then((h) => Array.from(new Uint8Array(h), (x) => x.toString(16).padStart(2, '0')).join(''));
+			base[a.path] = { id: a.remote.id, isFolder: false, md5: localHash, sha256: sha, rev: a.remote.rev, remoteMtime: a.remote.modifiedTime, mtime: st?.mtime, size: st?.size };
 			await this.remember(a.path, localData, localHash);
 			return;
 		}
 		const B = base[a.path];
 		const remoteTime = Date.parse(a.remote.modifiedTime ?? '');
 		const localTime = a.local.entry.mtime;
-		const localNewer = Math.abs(remoteTime - localTime) < 1000 ? (localHash > remoteHash) : !(remoteTime > localTime);
+		const bothFinite = Number.isFinite(remoteTime) && Number.isFinite(localTime);
+		const localNewer = bothFinite
+			? (Math.abs(remoteTime - localTime) < 1000 ? localHash > remoteHash : localTime > remoteTime)
+			: localHash > remoteHash;
 		let result: ArrayBuffer | null = null;
 		let clean = false;
 		if (isMergeable(a.path)) {
@@ -350,7 +358,8 @@ export class SyncEngine {
 			id = f.id;
 		}
 		const st = await this.local.stat(a.path);
-		base[a.path] = { id, isFolder: false, md5: hash, rev, mtime: st?.mtime, size: st?.size };
+		const sha = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes)).then((h) => Array.from(new Uint8Array(h), (x) => x.toString(16).padStart(2, '0')).join(''));
+		base[a.path] = { id, isFolder: false, md5: hash, sha256: sha, rev, remoteMtime: this.state.remote[id]?.modifiedTime ?? a.remote.modifiedTime, mtime: st?.mtime, size: st?.size };
 		await this.remember(a.path, result, hash);
 		if (clean) this.report.merged.push(a.path);
 		else this.report.replaced.push({ path: a.path, kept: '' });
@@ -360,7 +369,9 @@ export class SyncEngine {
 	private async mergeDuplicate(p: string, canonical: RemoteFile, dup: RemoteFile) {
 		const cd = await this.remote.download(canonical.id);
 		const dd = await this.remote.download(dup.id);
-		const dupNewer = Date.parse(dup.modifiedTime ?? '') > Date.parse(canonical.modifiedTime ?? '');
+		const dTime = Date.parse(dup.modifiedTime ?? '');
+		const cTime = Date.parse(canonical.modifiedTime ?? '');
+		const dupNewer = Number.isFinite(dTime) && Number.isFinite(cTime) ? dTime > cTime : md5(dd) > md5(cd);
 		let result: ArrayBuffer | null = null;
 		if (isMergeable(p)) {
 			const ct = decodeText(cd);
@@ -386,7 +397,7 @@ export class SyncEngine {
 	private async siblings(path: string): Promise<string[]> {
 		const dir = parentOf(path);
 		try {
-			return dir ? await this.local.children(dir) : (await this.local.list()).map((e) => e.path).filter((p) => !p.includes('/'));
+			return await this.local.children(dir);
 		} catch {
 			return [];
 		}
@@ -493,6 +504,11 @@ export class SyncEngine {
 		}
 		candidates.delete('');
 
+		// Snapshot base before planning so MassDeleteError never persists speculative base mutations (#7)
+		const baseSnapshot: Record<string, BaseEntry> = {};
+		for (const [k, v] of Object.entries(this.state.base)) baseSnapshot[k] = { ...v };
+		const savedRenames = [...this.state.pendingRenames];
+
 		// 7. Plan
 		const actions: Action[] = [];
 		for (const p of candidates) {
@@ -526,12 +542,14 @@ export class SyncEngine {
 		// old "(conflict …)" copies are disposable: removing them never trips the guard
 		const deletions = actions.filter((a) => (a.kind === 'delete-local' || a.kind === 'delete-remote') && !CONFLICT_COPY.test(a.path));
 		const threshold = this.opts.massDeleteThreshold ?? 25;
-		const baseSize = Object.keys(this.state.base).length;
+		const baseSize = Object.keys(baseSnapshot).length;
 		// every synced file about to disappear locally at once: an empty / broken listing looks exactly like this
-		const baseFiles = Object.entries(this.state.base).filter(([p, b]) => !b.isFolder && !CONFLICT_COPY.test(p)).length;
+		const baseFiles = Object.entries(baseSnapshot).filter(([p, b]) => !b.isFolder && !CONFLICT_COPY.test(p)).length;
 		const localDeletes = deletions.filter((d) => d.kind === 'delete-local' && !d.isFolder).length;
 		const wipe = localDeletes >= 3 && localDeletes >= baseFiles;
 		if (!this.opts.allowMassDelete && ((deletions.length > threshold && deletions.length > baseSize * 0.3) || wipe)) {
+			this.state.base = baseSnapshot;
+			this.state.pendingRenames = savedRenames;
 			throw new MassDeleteError(deletions.length, deletions.map((d) => d.path));
 		}
 
@@ -701,6 +719,10 @@ export class SyncEngine {
 					continue;
 				}
 				this.report.errors.push({ path: r.to, error: String((e as Error)?.message ?? e) });
+				// Retain failed rename for retry on recoverable errors (#212)
+				if (!(e instanceof HttpError && e.status >= 400 && e.status < 500 && e.status !== 429 && e.status !== 408)) {
+					this.state.pendingRenames.push(r);
+				}
 			}
 		}
 	}
@@ -849,7 +871,11 @@ export class SyncEngine {
 		// File <-> folder type clash: keep the local item under a conflict name
 		if (entry && R && entry.isFolder !== R.isFolder) {
 			const np = this.conflictPath(p, (x) => this.pathToIds.has(x));
-			await this.local.rename(p, np);
+			await this.vaultLock(async () => {
+				this.opts.onLocalWrite?.(p, '');
+				this.opts.onLocalWrite?.(np, '');
+				await this.local.rename(p, np);
+			});
 			delete this.state.base[p];
 			this.report.conflicts.push(np);
 			this.report.retry.push(np);
@@ -890,7 +916,7 @@ export class SyncEngine {
 			return null;
 		}
 		const localChanged = !L || L.md5 !== B.md5;
-		const remoteChanged = !R || R.id !== B.id || (R.hash && B.md5 ? R.hash !== B.md5 : (R.rev !== undefined && B.rev !== undefined ? R.rev !== B.rev : (R.size !== B.size || Date.parse(R.modifiedTime ?? '') !== (B.mtime ?? 0))));
+		const remoteChanged = !R || R.id !== B.id || (R.hash && B.md5 ? R.hash !== B.md5 : (R.rev !== undefined && B.rev !== undefined ? R.rev !== B.rev : (R.size !== B.size || (B.remoteMtime !== undefined ? R.modifiedTime !== B.remoteMtime : Date.parse(R.modifiedTime ?? '') !== (B.mtime ?? 0)))));
 		if (!localChanged && !remoteChanged) {
 			if (L && (B.mtime !== L.entry.mtime || B.size !== L.entry.size)) return [{ kind: 'touch-base', path: p, local: L }];
 			return null;
@@ -946,16 +972,21 @@ export class SyncEngine {
 				return;
 			}
 			case 'link': {
-				base[a.path] = a.remote.isFolder
-					? { id: a.remote.id, isFolder: true }
-					: { id: a.remote.id, isFolder: false, md5: a.local.md5, rev: a.remote.rev, mtime: a.local.entry.mtime, size: a.local.entry.size };
-				if (!a.remote.isFolder && a.local.md5 && this.wantsBase(a.path, a.local.entry.size)) {
+				let sha: string | undefined = base[a.path]?.sha256;
+				if (!a.remote.isFolder) {
 					try {
-						await this.remember(a.path, await this.local.read(a.path), a.local.md5);
+						const data = await this.local.read(a.path);
+						sha = await crypto.subtle.digest('SHA-256', new Uint8Array(data)).then((h) => Array.from(new Uint8Array(h), (x) => x.toString(16).padStart(2, '0')).join(''));
+						if (a.local.md5 && this.wantsBase(a.path, a.local.entry.size)) {
+							await this.remember(a.path, data, a.local.md5);
+						}
 					} catch {
 						/* only an optimisation */
 					}
 				}
+				base[a.path] = a.remote.isFolder
+					? { id: a.remote.id, isFolder: true }
+					: { id: a.remote.id, isFolder: false, md5: a.local.md5, sha256: sha, rev: a.remote.rev, remoteMtime: a.remote.modifiedTime, mtime: a.local.entry.mtime, size: a.local.entry.size };
 				return;
 			}
 			case 'touch-base': {
@@ -984,8 +1015,9 @@ export class SyncEngine {
 					return;
 				} else f = await this.remote.upload(nameOf(a.path), parentId, data);
 				this.addRemote(f, a.path);
+				const sha = await crypto.subtle.digest('SHA-256', new Uint8Array(data)).then((h) => Array.from(new Uint8Array(h), (x) => x.toString(16).padStart(2, '0')).join(''));
 				const st = await this.local.stat(a.path);
-				base[a.path] = { id: f.id, isFolder: false, md5: hash, rev: f.rev, mtime: st?.mtime ?? a.local.entry.mtime, size: st?.size ?? data.byteLength };
+				base[a.path] = { id: f.id, isFolder: false, md5: hash, sha256: sha, rev: f.rev, remoteMtime: f.modifiedTime, mtime: st?.mtime ?? a.local.entry.mtime, size: st?.size ?? data.byteLength };
 				if (st && (st.mtime !== a.local.entry.mtime || st.size !== a.local.entry.size)) base[a.path].mtime = -1; // force re-hash
 				await this.remember(a.path, data, hash);
 				this.report.uploaded.push(a.path);
@@ -994,12 +1026,13 @@ export class SyncEngine {
 			case 'upload-update': {
 				const data = await this.local.read(a.path);
 				const hash = md5(data);
+				const sha = await crypto.subtle.digest('SHA-256', new Uint8Array(data)).then((h) => Array.from(new Uint8Array(h), (x) => x.toString(16).padStart(2, '0')).join(''));
 				const prev = this.state.remote[a.id];
 				const f = await this.remote.update(a.id, data, prev);
 				if (f.id !== a.id) this.removeRemote(a.id); // some backends replace the file object
 				this.addRemote({ ...prev, ...f }, a.path);
 				const st = await this.local.stat(a.path);
-				base[a.path] = { id: f.id, isFolder: false, md5: hash, rev: f.rev, mtime: st?.mtime, size: st?.size };
+				base[a.path] = { id: f.id, isFolder: false, md5: hash, sha256: sha, rev: f.rev, remoteMtime: f.modifiedTime, mtime: st?.mtime, size: st?.size };
 				if (st && (st.mtime !== a.local.entry.mtime || st.size !== a.local.entry.size)) base[a.path].mtime = -1;
 				await this.remember(a.path, data, hash);
 				this.report.uploaded.push(a.path);
@@ -1021,7 +1054,7 @@ export class SyncEngine {
 						this.report.retry.push(a.path);
 						return;
 					}
-					base[a.path] = { id: a.remote.id, isFolder: false, md5: hash, sha256: sha, rev: a.remote.rev };
+					base[a.path] = { id: a.remote.id, isFolder: false, md5: hash, sha256: sha, rev: a.remote.rev, remoteMtime: a.remote.modifiedTime };
 					try {
 						this.opts.onLocalWrite?.(a.path, sha);
 						await this.local.write(a.path, data);
@@ -1045,7 +1078,12 @@ export class SyncEngine {
 				if (a.isFolder) {
 					// keep the folder if Drive still contains items we don't know about
 					if (this.remoteChildren(a.id).length > 0) {
-						if (!(await this.local.stat(a.path))) await this.local.mkdir(a.path);
+						await this.vaultLock(async () => {
+							if (!(await this.local.stat(a.path))) {
+								this.opts.onLocalWrite?.(a.path, '');
+								await this.local.mkdir(a.path);
+							}
+						});
 						this.report.retry.push(a.path);
 						return;
 					}
@@ -1086,11 +1124,21 @@ export class SyncEngine {
 				// Local version keeps the original name; the Drive version is saved next to it.
 				const data = await this.remote.download(a.remote.id);
 				const remoteHash = md5(data);
+				if (a.remote.hash && a.remote.hash !== remoteHash) {
+					this.report.retry.push(a.path);
+					return;
+				}
 				const localData = await this.local.read(a.path);
 				const localHash = md5(localData);
+				const localSha = await crypto.subtle.digest('SHA-256', new Uint8Array(localData)).then((h) => Array.from(new Uint8Array(h), (x) => x.toString(16).padStart(2, '0')).join(''));
+				const remoteSha = await crypto.subtle.digest('SHA-256', new Uint8Array(data)).then((h) => Array.from(new Uint8Array(h), (x) => x.toString(16).padStart(2, '0')).join(''));
 				if (remoteHash === localHash) {
 					const st = await this.local.stat(a.path);
-					base[a.path] = { id: a.remote.id, isFolder: false, md5: localHash, rev: a.remote.rev, mtime: st?.mtime, size: st?.size };
+					base[a.path] = { id: a.remote.id, isFolder: false, md5: localHash, sha256: localSha, rev: a.remote.rev, remoteMtime: a.remote.modifiedTime, mtime: st?.mtime, size: st?.size };
+					return;
+				}
+				if (!(await this.localStillMatches(a.path, a.local))) {
+					this.report.retry.push(a.path);
 					return;
 				}
 				// a previous attempt may have saved this very version already (e.g. the upload after it failed)
@@ -1099,7 +1147,10 @@ export class SyncEngine {
 					// never overwrite a local file that is not synced yet (e.g. an earlier copy)
 					const here = new Set(await this.siblings(a.path));
 					cp = this.conflictPath(a.path, (x) => this.pathToIds.has(x) || !!base[x] || here.has(x));
-					await this.local.write(cp, data);
+					await this.vaultLock(async () => {
+						this.opts.onLocalWrite?.(cp!, remoteSha);
+						await this.local.write(cp!, data);
+					});
 				}
 				try {
 					if (!base[cp]) {
@@ -1107,7 +1158,7 @@ export class SyncEngine {
 						const cf = await this.remote.upload(nameOf(cp), parentId, data);
 						this.addRemote(cf, cp);
 						const cst = await this.local.stat(cp);
-						base[cp] = { id: cf.id, isFolder: false, md5: remoteHash, rev: cf.rev, mtime: cst?.mtime, size: cst?.size };
+						base[cp] = { id: cf.id, isFolder: false, md5: remoteHash, sha256: remoteSha, rev: cf.rev, remoteMtime: cf.modifiedTime, mtime: cst?.mtime, size: cst?.size };
 					}
 				} catch (e) {
 					if (e instanceof NetworkError || e instanceof AuthError || e instanceof QuotaError) throw e;
@@ -1117,7 +1168,7 @@ export class SyncEngine {
 				if (f.id !== a.remote.id) this.removeRemote(a.remote.id);
 				this.addRemote({ ...a.remote, ...f }, a.path);
 				const st = await this.local.stat(a.path);
-				base[a.path] = { id: f.id, isFolder: false, md5: localHash, rev: f.rev, mtime: st?.mtime, size: st?.size };
+				base[a.path] = { id: f.id, isFolder: false, md5: localHash, sha256: localSha, rev: f.rev, remoteMtime: f.modifiedTime, mtime: st?.mtime, size: st?.size };
 				this.report.conflicts.push(cp);
 				return;
 			}
@@ -1132,7 +1183,7 @@ export function diffSnapshot(prev: Record<string, RemoteFile>, now: RemoteFile[]
 	for (const f of now) {
 		seen.add(f.id);
 		const o = prev[f.id];
-		if (!o || o.name !== f.name || o.parentId !== f.parentId || o.rev !== f.rev || o.isFolder !== f.isFolder || o.size !== f.size) {
+		if (!o || o.name !== f.name || o.parentId !== f.parentId || o.rev !== f.rev || o.isFolder !== f.isFolder || o.size !== f.size || o.hash !== f.hash || o.modifiedTime !== f.modifiedTime) {
 			out.push({ fileId: f.id, removed: false, file: f });
 		}
 	}

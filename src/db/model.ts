@@ -81,24 +81,29 @@ export function normalizeConfig(raw: unknown, fallbackSource = 'this'): DbConfig
 			? r.columns.split(',').map((c) => c.trim()).filter(Boolean)
 			: [];
 	if (!columns.some((c) => c.toLowerCase() === NAME_COL || c.toLowerCase() === 'name')) columns.unshift(NAME_COL);
-	const types: Record<string, PropType> = {};
-	if (r.types && typeof r.types === 'object') {
+	const types: Record<string, PropType> = Object.create(null) as Record<string, PropType>;
+	if (r.types && typeof r.types === 'object' && !Array.isArray(r.types)) {
 		for (const [k, v] of Object.entries(r.types as Record<string, unknown>)) {
+			if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
 			if (PROP_TYPES.some((p) => p.id === v)) types[k] = v as PropType;
 		}
 	}
-	const formulas: Record<string, string> = {};
-	if (r.formulas && typeof r.formulas === 'object') {
+	const formulas: Record<string, string> = Object.create(null) as Record<string, string>;
+	if (r.formulas && typeof r.formulas === 'object' && !Array.isArray(r.formulas)) {
 		for (const [k, v] of Object.entries(r.formulas as Record<string, unknown>)) {
+			if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
 			if (typeof v === 'string') {
 				formulas[k] = v;
 				types[k] = 'formula';
 			}
 		}
 	}
-	const widths: Record<string, number> = {};
-	if (r.widths && typeof r.widths === 'object') {
-		for (const [k, v] of Object.entries(r.widths as Record<string, unknown>)) if (typeof v === 'number') widths[k] = v;
+	const widths: Record<string, number> = Object.create(null) as Record<string, number>;
+	if (r.widths && typeof r.widths === 'object' && !Array.isArray(r.widths)) {
+		for (const [k, v] of Object.entries(r.widths as Record<string, unknown>)) {
+			if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+			if (typeof v === 'number' && Number.isFinite(v) && v > 0) widths[k] = Math.max(40, Math.min(2000, v));
+		}
 	}
 	const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 	return {
@@ -175,15 +180,19 @@ export class FormulaCtx {
 	errors = new Map<string, string>();
 	constructor(private cfg: DbConfig) {}
 
-	value(r: Row, col: string, depth = 0): Value {
+	value(r: Row, col: string, depth = 0, visiting = new Set<string>()): Value {
 		const f = Object.prototype.hasOwnProperty.call(this.cfg.formulas, col) ? this.cfg.formulas[col] : undefined;
 		if (typeof f === 'string') {
 			if (depth > 8) return null;
+			if (visiting.has(col)) return null;
+			visiting.add(col);
 			try {
-				return run(f, (name) => this.value(r, name, depth + 1));
+				return run(f, (name) => this.value(r, name, depth + 1, visiting));
 			} catch (e) {
 				this.errors.set(col, e instanceof FormulaError ? e.message : String(e));
 				return null;
+			} finally {
+				visiting.delete(col);
 			}
 		}
 		return rawValue(r, col);

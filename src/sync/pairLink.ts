@@ -98,21 +98,24 @@ export interface RelayTransport {
 	poll<T = unknown>(topic: string, relayUrl: string): Promise<T[]>;
 }
 
-async function defaultRelayHttp(url: string, method: string, body?: string): Promise<string | null> {
+async function defaultRelayHttp(url: string, method: string, body?: string, throwOnError = false): Promise<string | null> {
 	try {
 		const r = await requestUrl({
 			url,
 			method,
 			...(body !== undefined ? { body } : {}),
 			headers: {
-				'User-Agent': 'Ambraia/1.1.3 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
+				'User-Agent': 'Ambraia/1.1.4 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
 				'X-Firebase': 'no',
 				'X-UnifiedPush': '0',
 			},
 			throw: false,
 		});
-		return r.status >= 200 && r.status < 300 ? r.text : null;
-	} catch {
+		if (r.status >= 200 && r.status < 300) return r.text;
+		if (throwOnError) throw new Error(`Relay HTTP ${r.status}`);
+		return null;
+	} catch (e) {
+		if (throwOnError) throw e;
 		/* offline or relay unreachable */
 	}
 	return null;
@@ -121,10 +124,10 @@ async function defaultRelayHttp(url: string, method: string, body?: string): Pro
 export const defaultRelayTransport: RelayTransport = {
 	async post(topic: string, data: unknown, relayUrl: string) {
 		const url = `${relayUrl.replace(/\/+$/, '')}/${topic}`;
-		await defaultRelayHttp(url, 'POST', JSON.stringify(data));
+		await defaultRelayHttp(url, 'POST', JSON.stringify(data), true);
 	},
 	async poll<T = unknown>(topic: string, relayUrl: string): Promise<T[]> {
-		const url = `${relayUrl.replace(/\/+$/, '')}/${topic}/json?poll=1&since=5m`;
+		const url = `${relayUrl.replace(/\/+$/, '')}/${topic}/json?poll=1&since=10m`;
 		const text = await defaultRelayHttp(url, 'GET');
 		if (!text) return [];
 		const out: T[] = [];
@@ -176,9 +179,14 @@ export async function deriveTopics(linkKey: Uint8Array, ticketId: string): Promi
 }
 
 function randomEightDigitPin(): string {
-	const r = rnd(4);
-	const val = ((r[0] << 24) | (r[1] << 16) | (r[2] << 8) | r[3]) >>> 0;
-	return String((val % 90_000_000) + 10_000_000);
+	// Rejection sampling to eliminate modulo bias (#97)
+	const RANGE = 90_000_000;
+	const LIMIT = Math.floor(0x100000000 / RANGE) * RANGE;
+	for (;;) {
+		const r = rnd(4);
+		const val = ((r[0] << 24) | (r[1] << 16) | (r[2] << 8) | r[3]) >>> 0;
+		if (val < LIMIT) return String((val % RANGE) + 10_000_000);
+	}
 }
 
 async function sealPinCheckKey(pin: string, pinCheckKey: Uint8Array): Promise<PinHeader> {
@@ -278,6 +286,8 @@ export class PairLinkSession {
 	closed = false;
 	private timer: number | null = null;
 	private checking = false;
+	private _pin: string | undefined;
+	private _headerPayload: GrantHeaderPayload | null;
 
 	constructor(
 		private hub: SyncHub,
@@ -289,12 +299,19 @@ export class PairLinkSession {
 		readonly relayUrl: string,
 		private claimTopic: string,
 		private grantTopic: string,
-		private headerPayload: GrantHeaderPayload,
+		headerPayload: GrantHeaderPayload,
 		private authSecretKey: Uint8Array,
 		readonly requiresPin: boolean,
-		readonly pin: string | undefined,
+		pin: string | undefined,
 		private transport: RelayTransport,
-	) {}
+	) {
+		this._headerPayload = headerPayload;
+		this._pin = pin;
+	}
+
+	get pin(): string | undefined {
+		return this._pin;
+	}
 
 	get expired(): boolean {
 		return Date.now() >= this.expiresAt;
@@ -345,12 +362,9 @@ export class PairLinkSession {
 				zeroize(helloKey);
 			}
 
-			if (!hello || !nonceB) return { transferred: false };
+			if (!hello || !nonceB || !this._headerPayload) return { transferred: false };
 
-			// Validated AEAD HELLO -> atomic single-use consumption!
-			this.consumed = true;
-			this.stopPolling();
-
+			// Build grant before marking ticket consumed so delivery errors don't burn the ticket (#50)
 			const targets: BootstrapTarget[] = [];
 			for (const m of this.hub.managers) {
 				if (!m.connected) continue;
@@ -383,10 +397,11 @@ export class PairLinkSession {
 				`ambraia-pair-v2:${this.ticketId}`,
 				32,
 			);
+			let delivered = false;
 			try {
 				const headerNonce = rnd(24);
 				const headerCt = xchacha20poly1305(headerKey, headerNonce, te.encode(this.ticketId)).encrypt(
-					te.encode(JSON.stringify(this.headerPayload)),
+					te.encode(JSON.stringify(this._headerPayload)),
 				);
 				const bundleNonce = rnd(24);
 				const bundleCt = xchacha20poly1305(
@@ -402,10 +417,23 @@ export class PairLinkSession {
 					bundleNonce: b64(bundleNonce),
 					bundleCt: b64(bundleCt),
 				};
-				await this.transport.post(this.grantTopic, grant, this.relayUrl);
+				let lastErr: unknown;
+				for (let attempt = 0; attempt < 3; attempt++) {
+					try {
+						await this.transport.post(this.grantTopic, grant, this.relayUrl);
+						delivered = true;
+						break;
+					} catch (e) {
+						lastErr = e;
+						if (attempt < 2) await new Promise((r) => window.setTimeout(r, 350 * (attempt + 1)));
+					}
+				}
+				if (!delivered) throw lastErr ?? new Error('grant-post-failed');
+				this.consumed = true;
+				this.stopPolling();
 			} finally {
 				zeroize(headerKey, bundleKey);
-				this.wipeSecrets();
+				if (delivered) this.wipeSecrets();
 			}
 
 			return { transferred: true, deviceName: hello.devNameB };
@@ -437,12 +465,14 @@ export class PairLinkSession {
 
 	private wipeSecrets() {
 		zeroize(this.linkKey, this.authSecretKey);
+		this._headerPayload = null;
 	}
 
 	close() {
 		this.closed = true;
 		this.stopPolling();
 		this.wipeSecrets();
+		this._pin = undefined;
 	}
 }
 
@@ -567,40 +597,39 @@ export class PairRedeemSession {
 
 		const deadline = Date.now() + (opts.maxWaitMs ?? 20_000);
 		const every = opts.pollEveryMs ?? 600;
-		let grant: GrantPacket | null = null;
-
-		while (Date.now() < deadline && !this.isExpired) {
-			const msgs = await this.transport.poll<GrantPacket>(grantTopic, relayUrl);
-			const hit = msgs.find((m) => m && m.v === 2 && typeof m.headerCt === 'string' && typeof m.bundleCt === 'string');
-			if (hit) {
-				grant = hit;
-				break;
-			}
-			await new Promise((r) => window.setTimeout(r, every));
-		}
-
-		if (!grant) throw new Error('grant-timeout');
-
 		const headerKey = await hkdfSha512(linkKey, new Uint8Array(0), `header:${ticketId}`, 32);
 		try {
-			const hPlain = xchacha20poly1305(headerKey, unb64(grant.headerNonce), te.encode(ticketId)).decrypt(
-				unb64(grant.headerCt),
-			);
-			const header = JSON.parse(td.decode(hPlain)) as GrantHeaderPayload;
-			if (header.kind === 'keyfile') parseKeyfileV2(JSON.stringify(header.keyfile));
-			this.cachedGrant = {
-				header,
-				nonceB,
-				bundleNonce: unb64(grant.bundleNonce),
-				bundleCt: unb64(grant.bundleCt),
-				devIdB,
-				cachedAt: Date.now(),
-				attempts: 0,
-			};
-			return { requiresPin: header.kind === 'pin' };
+			while (Date.now() < deadline && !this.isExpired) {
+				const msgs = await this.transport.poll<GrantPacket>(grantTopic, relayUrl);
+				// Authenticate headerCt inside loop so forged v===2 messages don't abort pairing (#60)
+				for (const m of msgs) {
+					if (!m || m.v !== 2 || typeof m.headerNonce !== 'string' || typeof m.headerCt !== 'string' || typeof m.bundleNonce !== 'string' || typeof m.bundleCt !== 'string') continue;
+					try {
+						const hPlain = xchacha20poly1305(headerKey, unb64(m.headerNonce), te.encode(ticketId)).decrypt(
+							unb64(m.headerCt),
+						);
+						const header = JSON.parse(td.decode(hPlain)) as GrantHeaderPayload;
+						if (header.kind === 'keyfile') parseKeyfileV2(JSON.stringify(header.keyfile));
+						this.cachedGrant = {
+							header,
+							nonceB,
+							bundleNonce: unb64(m.bundleNonce),
+							bundleCt: unb64(m.bundleCt),
+							devIdB,
+							cachedAt: Date.now(),
+							attempts: 0,
+						};
+						return { requiresPin: header.kind === 'pin' };
+					} catch {
+						/* forged or malformed grant: keep polling */
+					}
+				}
+				await new Promise((r) => window.setTimeout(r, every));
+			}
 		} finally {
 			zeroize(headerKey);
 		}
+		throw new Error('grant-timeout');
 	}
 
 	async unlockAndApply(secretInput: string): Promise<{ targetsCount: number; fromDeviceName: string }> {
@@ -614,12 +643,21 @@ export class PairRedeemSession {
 			this.wipe();
 			throw new Error('too-many-attempts');
 		}
-		g.attempts += 1;
 
 		let dek: Uint8Array | null = null;
 		let authKey: Uint8Array | null = null;
 		let bundleKey: Uint8Array | null = null;
 		let keyfileKid: string | undefined;
+		const s = this.hub.settings;
+		const prevSettings = {
+			pollSeconds: s.pollSeconds,
+			conflictMode: s.conflictMode,
+			syncConfigSettings: s.syncConfigSettings,
+			syncConfigAppearance: s.syncConfigAppearance,
+			syncConfigPlugins: s.syncConfigPlugins,
+			ignorePatterns: s.ignorePatterns,
+		};
+		let settingsMutated = false;
 
 		try {
 			if (g.header.kind === 'keyfile') {
@@ -644,8 +682,8 @@ export class PairRedeemSession {
 			const bundle = JSON.parse(td.decode(pt)) as BootstrapBundle;
 			if (bundle.v !== 2 || bundle.ticketId !== this.parsed.ticketId) throw new WrongKeyError('invalid-bundle');
 
-			// Apply sync settings and every target
-			const s = this.hub.settings;
+			// Apply sync settings and every target with rollback snapshot (#61)
+			settingsMutated = true;
 			s.pollSeconds = bundle.syncSettings.pollSeconds;
 			s.conflictMode = bundle.syncSettings.conflictMode;
 			s.syncConfigSettings = bundle.syncSettings.syncConfigSettings;
@@ -676,12 +714,19 @@ export class PairRedeemSession {
 			this.wipe();
 			return { targetsCount: bundle.targets.length, fromDeviceName: bundle.fromDevice.name };
 		} catch (e) {
-			if (g.attempts >= REDEEM_MAX_ATTEMPTS) {
-			this.exhausted = true;
-			this.wipe();
-		}
-			if (e instanceof WrongKeyError) throw e;
-			throw new WrongKeyError('wrong-key');
+			if (settingsMutated) {
+				Object.assign(s, prevSettings);
+			}
+			// Only count WrongKeyError against rate limit, not transient network errors (#61)
+			if (e instanceof WrongKeyError) {
+				g.attempts += 1;
+				if (g.attempts >= REDEEM_MAX_ATTEMPTS) {
+					this.exhausted = true;
+					this.wipe();
+				}
+				throw e;
+			}
+			throw e;
 		} finally {
 			zeroize(dek, authKey, bundleKey);
 		}

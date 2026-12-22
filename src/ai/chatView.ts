@@ -7,7 +7,7 @@ import { ChatMode, MODE_LABELS } from './manager';
 import { expandTemplate } from './prompts';
 import { modelLabel } from './providers';
 import { allActions } from './inline';
-import { availablePath, sanitizeFileName } from '../ui/util';
+import { availablePath, copyToClipboard, sanitizeFileName } from '../ui/util';
 import { clip, fetchWeb, fileText, isReadable, listProjects, parseProject, Project, URL_RE } from './local';
 import { tx } from '../i18n';
 import { markAiContent } from './marking';
@@ -378,9 +378,15 @@ export class AiChatView extends ItemView {
 		if (act && this.includeActive) paths.push(act.path);
 		for (const p of this.extraNotes) if (!paths.includes(p)) paths.push(p);
 		// [[links]] typed in the message are attached too
+		const excluded = this.plugin.ai.excludedFolders();
+		const isEx = (p: string) => p.startsWith('.obsidian/') || excluded.some((e) => {
+			const x = e.replace(/^\/+|\/+$/g, '').toLowerCase();
+			const pl = p.toLowerCase();
+			return !!x && (pl === x || pl.startsWith(x + '/'));
+		});
 		for (const m of text.matchAll(/\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]/g)) {
 			const f = this.app.metadataCache.getFirstLinkpathDest(m[1].trim(), act?.path ?? '');
-			if (f && isReadable(f) && !paths.includes(f.path)) paths.push(f.path);
+			if (f && isReadable(f) && !isEx(f.path) && !paths.includes(f.path)) paths.push(f.path);
 		}
 		const urls = this.plugin.settings.aiWebAccess ? [...new Set(text.match(URL_RE) ?? [])].slice(0, 4) : [];
 		const parts: string[] = [];
@@ -469,7 +475,13 @@ export class AiChatView extends ItemView {
 		const m = /\[\[([^\]]+)\]\]/.exec(text) ?? /obsidian:\/\/open\?.*file=([^&]+)/.exec(text);
 		if (m) {
 			e.preventDefault();
-			const f = this.app.metadataCache.getFirstLinkpathDest(decodeURIComponent(m[1]), '');
+			let name = m[1];
+			try {
+				name = decodeURIComponent(m[1]);
+			} catch {
+				/* keep raw */
+			}
+			const f = this.app.metadataCache.getFirstLinkpathDest(name, '');
 			if (f) this.addNote(f.path);
 		}
 	}
@@ -504,7 +516,7 @@ export class AiChatView extends ItemView {
 						.setIcon(a.icon)
 						.onClick(async () => {
 							const sel = this.selections.map((s) => s.text).join('\n\n');
-							const expanded = await expandTemplate(this.app, a.prompt, sel, act);
+							const expanded = await expandTemplate(this.app, a.prompt, sel, act, this.plugin.ai.excludedFolders());
 							this.selections = [];
 							void this.send(a.title, { content: expanded, noContext: true });
 						}),
@@ -887,8 +899,7 @@ export class AiChatView extends ItemView {
 			b.onclick = fn;
 		};
 		act('copy', tx('Copia'), () => {
-			void navigator.clipboard?.writeText(text());
-			new Notice(tx('Copiato.'));
+			void copyToClipboard(text()).then((ok) => new Notice(ok ? tx('Copiato.') : tx('Impossibile copiare.')));
 		});
 		act('text-cursor-input', tx('Inserisci nella nota al cursore'), () => this.insert(text(), false));
 		act('replace', tx('Sostituisci la selezione nella nota'), () => this.insert(text(), true));
@@ -1005,7 +1016,8 @@ export function renderSearchSuggestions(parent: HTMLElement, g: { html?: string;
 	const box = parent.createDiv('ambraia-ai-google');
 	if (g.html) {
 		const f = box.createEl('iframe', { cls: 'ambraia-ai-google-frame', attr: { sandbox: 'allow-popups allow-popups-to-escape-sandbox', referrerpolicy: 'no-referrer', title: tx('Suggerimenti di ricerca Google') } });
-		f.srcdoc = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>body{margin:0}</style>${g.html}`;
+		const safeHtml = g.html.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/\bon\w+\s*=/gi, 'data-blocked=');
+		f.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src https: data:"><base target="_blank"><style>body{margin:0}</style>${safeHtml}`;
 		return;
 	}
 	box.createSpan({ text: tx('Ricerche Google: ') });

@@ -657,8 +657,23 @@ export class SetupModal extends Modal {
 			this.folder = f;
 			status.setText(tx('Controllo la cartella…'));
 			try {
+				// Inspect target folder before adopting/resetting state (#68)
+				const prevFolder = this.mgr.t.folder;
+				const prevProvider = this.mgr.t.provider;
+				this.mgr.t.folder = f;
+				this.mgr.t.provider = this.provider;
+				this.mgr.clearRemoteCache();
+				try {
+					if (this.creds?.provider === 'mega' || this.creds?.provider === 'proton') this.mgr.setLocalBase(this.localBase);
+					if (this.creds && this.mgr.credentials !== this.creds) await this.mgr.saveCredentials(this.creds);
+					this.remote = await this.mgr.inspectRemote();
+				} catch (e) {
+					this.mgr.t.folder = prevFolder;
+					this.mgr.t.provider = prevProvider;
+					this.mgr.clearRemoteCache();
+					throw e;
+				}
 				await this.apply();
-				this.remote = await this.mgr.inspectRemote();
 				this.go('encrypt');
 			} catch (e) {
 				status.setText(tx('Errore: {0}', (e as Error).message));
@@ -750,17 +765,19 @@ export class SetupModal extends Modal {
 				status.setText(tx('Verifico la chiave…'));
 				try {
 					if (!(await checkShared(pw))) return;
+					const prev = { sharedKey: t.sharedKey, enabled: t.enabled, protected: t.protected, protectedLocked: t.protectedLocked, remember: t.remember };
 					t.sharedKey = shared || !peers.length;
 					t.enabled = true;
-					t.protected = true;
-					t.protectedLocked = true;
 					t.remember = true;
-					await this.plugin.saveSettings();
-					await this.mgr.unlock(pw, true);
+					try {
+						await this.mgr.unlock(pw, true);
+					} catch (e) {
+						Object.assign(t, prev);
+						await this.plugin.saveSettings();
+						throw e;
+					}
 					this.go('done');
 				} catch (e) {
-					t.enabled = false;
-					await this.plugin.saveSettings();
 					status.setText(e instanceof WrongKeyError ? tx('Chiave non corretta.') : tx('Errore: {0}', (e as Error).message));
 				}
 			});
@@ -959,12 +976,13 @@ export class PairModal extends Modal {
 			}
 		};
 
-		// Best-effort instant copy so desktop/mobile users can paste immediately
-		void navigator.clipboard?.writeText?.(session.url).catch(() => undefined);
-
 		const qrWrap = el.createDiv({ cls: 'ambraia-pair-qr-wrap' });
-		qrWrap.appendChild(renderQrSvg(session.url, 200));
-		qrWrap.createDiv({ cls: 'ambraia-pair-qr-caption', text: tx('Oppure inquadra il QR code con iPhone o Android') });
+		try {
+			qrWrap.appendChild(renderQrSvg(session.url, 200));
+			qrWrap.createDiv({ cls: 'ambraia-pair-qr-caption', text: tx('Oppure inquadra il QR code con iPhone o Android') });
+		} catch {
+			qrWrap.createDiv({ cls: 'ambraia-pair-qr-caption', text: tx('Copia e apri il link sopra sul nuovo dispositivo.') });
+		}
 
 		if (session.requiresPin && session.pin) {
 			const pinBox = el.createDiv({ cls: 'ambraia-pair-pin-box' });
@@ -1047,7 +1065,9 @@ export function newKeyFields(box: HTMLElement, changed: (pw: string) => void) {
 			update();
 		});
 	});
-	k1.addExtraButton((b) =>
+	let diceEl: HTMLElement | null = null;
+	k1.addExtraButton((b) => {
+		diceEl = b.extraSettingsEl;
 		b
 			.setIcon('dice')
 			.setTooltip(tx('Genera una chiave casuale'))
@@ -1057,14 +1077,13 @@ export function newKeyFields(box: HTMLElement, changed: (pw: string) => void) {
 				i1.type = 'text';
 				update();
 				new Notice(tx('Chiave generata: salvala subito in un gestore di password.'), 8000);
-			}),
-	);
+			});
+	});
 	k1.addExtraButton((b) =>
 		b.setIcon('eye').setTooltip(tx('Mostra / nascondi')).onClick(() => {
 			i1.type = i1.type === 'password' ? 'text' : 'password';
 		}),
 	);
-	const dice = k1.controlEl.querySelectorAll<HTMLElement>('.clickable-icon')[0];
 	const meter = box.createDiv({ cls: 'ambraia-meter' });
 	k1.addExtraButton((b) =>
 		b
@@ -1083,14 +1102,14 @@ export function newKeyFields(box: HTMLElement, changed: (pw: string) => void) {
 	const ack = keyAcknowledgement(box);
 	return {
 		acknowledged() {
-			return true;
+			return ack.ok;
 		},
 		setShared(on: boolean) {
 			ack.el.toggleClass('ambraia-hidden', on);
 			k1.setName(on ? tx('Chiave principale condivisa') : tx('Chiave principale'));
 			i1.autocomplete = on ? 'current-password' : 'new-password';
 			meter.toggleClass('ambraia-hidden', on);
-			dice?.toggleClass('ambraia-hidden', on);
+			diceEl?.toggleClass('ambraia-hidden', on);
 		},
 	};
 }

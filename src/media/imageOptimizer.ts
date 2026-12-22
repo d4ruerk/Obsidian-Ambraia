@@ -1,0 +1,202 @@
+import { App, Modal, Notice, Setting, TFile } from 'obsidian';
+import type AmbraiaPlugin from '../main';
+import { tx } from '../i18n';
+import { isImageExt, mimeForImageExt } from './images';
+
+export type TargetImageFormat = 'webp' | 'avif' | 'jpeg' | 'png' | 'original';
+
+export interface OptimizeResult {
+	data: ArrayBuffer;
+	ext: string;
+	mime: string;
+	savedBytes: number;
+}
+
+const OPTIMIZABLE_EXT = new Set(['png', 'jpg', 'jpeg', 'bmp', 'tif', 'tiff', 'webp', 'avif']);
+
+function supportsCanvasMime(mime: string): boolean {
+	if (typeof document === 'undefined') return false;
+	try {
+		const c = document.createElement('canvas');
+		c.width = 2;
+		c.height = 2;
+		return c.toDataURL(mime).startsWith(`data:${mime}`);
+	} catch {
+		return false;
+	}
+}
+
+/** Resolves the best natively encodable target format (falling back gracefully on WebViews like iOS WKWebView). */
+export function resolveTargetFormat(preferred: TargetImageFormat): { ext: string; mime: string } | null {
+	if (preferred === 'original') return null;
+	if (preferred === 'avif' && supportsCanvasMime('image/avif')) return { ext: 'avif', mime: 'image/avif' };
+	if ((preferred === 'avif' || preferred === 'webp') && supportsCanvasMime('image/webp')) return { ext: 'webp', mime: 'image/webp' };
+	if (preferred === 'png') return { ext: 'png', mime: 'image/png' };
+	return { ext: 'jpg', mime: 'image/jpeg' };
+}
+
+/** Encodes a raw image ArrayBuffer using the native Canvas API (zero extra deps/WASM). */
+export async function optimizeImageBuffer(
+	buf: ArrayBuffer,
+	srcExt: string,
+	preferred: TargetImageFormat,
+	quality = 0.82,
+	maxDim = 2560,
+): Promise<OptimizeResult | null> {
+	const ext = srcExt.toLowerCase().replace(/^\./, '');
+	if (!OPTIMIZABLE_EXT.has(ext)) return null;
+	const target = resolveTargetFormat(preferred);
+	if (!target) return null;
+	if (typeof document === 'undefined' || typeof Image === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
+		return null;
+	}
+
+	const blob = new Blob([buf], { type: mimeForImageExt(ext) });
+	const url = URL.createObjectURL(blob);
+	try {
+		const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+			const el = new Image();
+			el.onload = () => resolve(el);
+			el.onerror = () => reject(new Error('Image decode failed'));
+			el.src = url;
+		});
+		let w = img.naturalWidth || img.width;
+		let h = img.naturalHeight || img.height;
+		if (!w || !h) return null;
+		if (maxDim > 0 && Math.max(w, h) > maxDim) {
+			const scale = maxDim / Math.max(w, h);
+			w = Math.max(1, Math.round(w * scale));
+			h = Math.max(1, Math.round(h * scale));
+		}
+		const canvas = document.createElement('canvas');
+		canvas.width = w;
+		canvas.height = h;
+		const ctx = canvas.getContext('2d');
+		if (!ctx) return null;
+		ctx.drawImage(img, 0, 0, w, h);
+		const outBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, target.mime, quality));
+		if (!outBlob) return null;
+		const outBuf = await outBlob.arrayBuffer();
+		if (outBuf.byteLength >= buf.byteLength) return null;
+		return { data: outBuf, ext: target.ext, mime: target.mime, savedBytes: buf.byteLength - outBuf.byteLength };
+	} finally {
+		URL.revokeObjectURL(url);
+	}
+}
+
+export async function rewriteImageLinks(app: App, oldPath: string, newPath: string): Promise<number> {
+	const oldName = oldPath.split('/').pop() ?? oldPath;
+	const newName = newPath.split('/').pop() ?? newPath;
+	let updated = 0;
+	for (const md of app.vault.getMarkdownFiles()) {
+		const cache = app.metadataCache.getFileCache(md);
+		const refs = [...(cache?.embeds ?? []), ...(cache?.links ?? [])];
+		if (!refs.some((r) => r.link === oldPath || r.link === oldName || r.link.endsWith('/' + oldName))) continue;
+		await app.vault.process(md, (text) => {
+			let next = text;
+			next = next.split(oldPath).join(newPath);
+			if (oldName !== oldPath) {
+				next = next.split(`[[${oldName}]]`).join(`[[${newName}]]`);
+				next = next.split(`[[${oldName}|`).join(`[[${newName}|`);
+				next = next.split(`(${oldName})`).join(`(${newName})`);
+			}
+			if (next !== text) updated++;
+			return next;
+		});
+	}
+	return updated;
+}
+
+/** Dry-run + batch vault image optimization modal. */
+export class ImageOptimizeModal extends Modal {
+	private format: TargetImageFormat;
+	private dryRun = true;
+	private running = false;
+
+	constructor(private plugin: AmbraiaPlugin) {
+		super(plugin.app);
+		this.format = (plugin.settings.imageFormat as TargetImageFormat) || 'webp';
+	}
+
+	onOpen() {
+		const c = this.contentEl;
+		c.empty();
+		c.createEl('h2', { text: tx('Ottimizzazione immagini del vault') });
+		c.createEl('p', {
+			cls: 'setting-item-description',
+			text: tx('Converte le immagini più pesanti in un formato moderno (WebP o AVIF), aggiorna i link nelle note e sposta gli originali nel cestino.'),
+		});
+
+		new Setting(c).setName(tx('Formato di destinazione')).addDropdown((d) => {
+			d.addOption('webp', 'WebP');
+			d.addOption('avif', 'AVIF');
+			d.addOption('jpeg', 'JPEG');
+			d.setValue(this.format === 'original' ? 'webp' : this.format).onChange((v) => (this.format = v as TargetImageFormat));
+		});
+
+		new Setting(c)
+			.setName(tx('Modalità prova (dry-run)'))
+			.setDesc(tx('Calcola il risparmio stimato senza modificare alcun file.'))
+			.addToggle((tg) => tg.setValue(this.dryRun).onChange((v) => (this.dryRun = v)));
+
+		const log = c.createDiv({ cls: 'ambraia-img-opt-log' });
+		const bar = c.createDiv({ cls: 'ambraia-modal-footer' });
+		const runBtn = bar.createEl('button', { cls: 'mod-cta', text: tx('Avvia') });
+		runBtn.onclick = async () => {
+			if (this.running) return;
+			this.running = true;
+			runBtn.disabled = true;
+			log.empty();
+			try {
+				const files = this.app.vault.getFiles().filter((f) => isImageExt(f.extension) && f.extension.toLowerCase() !== this.format && f.extension.toLowerCase() !== 'svg' && f.extension.toLowerCase() !== 'gif');
+				let converted = 0;
+				let saved = 0;
+				for (const f of files) {
+					const buf = await this.app.vault.readBinary(f);
+					const res = await optimizeImageBuffer(buf, f.extension, this.format);
+					if (!res) continue;
+					converted++;
+					saved += res.savedBytes;
+					if (!this.dryRun) {
+						const dest = f.path.replace(/\.[^.]+$/, `.${res.ext}`);
+						if (this.app.vault.getAbstractFileByPath(dest)) continue;
+						await this.app.vault.createBinary(dest, res.data);
+						await rewriteImageLinks(this.app, f.path, dest);
+						await this.app.fileManager.trashFile(f);
+					}
+				}
+				const mb = (saved / (1024 * 1024)).toFixed(2);
+				log.setText(
+					this.dryRun
+						? tx('Simulazione completata: {0} immagini ottimizzabili, risparmio stimato {1} MB.', converted, mb)
+						: tx('Ottimizzazione completata: {0} immagini convertite, {1} MB risparmiati.', converted, mb),
+				);
+			} catch (e) {
+				new Notice(tx('Errore ottimizzazione immagini: {0}', e instanceof Error ? e.message : String(e)));
+			} finally {
+				this.running = false;
+				runBtn.disabled = false;
+			}
+		};
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+export async function autoOptimizeFile(plugin: AmbraiaPlugin, file: TFile): Promise<void> {
+	if (!plugin.settings.autoOptimizeImages) return;
+	if (!isImageExt(file.extension) || file.extension.toLowerCase() === 'svg' || file.extension.toLowerCase() === 'gif') return;
+	if (plugin.sync?.managers.some((m) => plugin.sync.writeGuard.inspect(file.path, m.id).isEcho)) return;
+	const pref = (plugin.settings.imageFormat as TargetImageFormat) || 'webp';
+	if (pref === 'original' || file.extension.toLowerCase() === pref) return;
+	const buf = await plugin.app.vault.readBinary(file);
+	const res = await optimizeImageBuffer(buf, file.extension, pref);
+	if (!res) return;
+	const dest = file.path.replace(/\.[^.]+$/, `.${res.ext}`);
+	if (plugin.app.vault.getAbstractFileByPath(dest)) return;
+	await plugin.app.vault.createBinary(dest, res.data);
+	await rewriteImageLinks(plugin.app, file.path, dest);
+	await plugin.app.fileManager.trashFile(file);
+}

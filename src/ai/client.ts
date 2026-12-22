@@ -85,6 +85,43 @@ export class AiError extends Error {
 // ---------------------------------------------------------------- helpers
 
 const noStreamHosts = new Set<string>();
+const modelQuirks = new Map<string, { noTools?: boolean; noTemp?: boolean; noMaxTokens?: boolean }>();
+
+function isReasoningModel(model: string): boolean {
+	return /(?:^|\/)(?:o1|o3|o4)(?:[-._]|$)|deepseek-r1|qwq|reasoning/i.test(model);
+}
+
+/** Suggests a task-appropriate temperature when the user keeps the default. */
+export function autoTemperature(mode: 'chat' | 'vault' | 'agent', base: number): number {
+	if (mode === 'vault' || mode === 'agent') return Math.min(base, 0.2);
+	return base;
+}
+
+/** Non-blocking probe for local OpenAI-compatible servers (LM Studio, Ollama, Unsloth). */
+export async function discoverLocalServers(t: Transport): Promise<Array<{ provider: string; baseUrl: string; models: string[] }>> {
+	const candidates = [
+		{ provider: 'lmstudio', baseUrl: 'http://localhost:1234/v1' },
+		{ provider: 'ollama', baseUrl: 'http://localhost:11434/v1' },
+		{ provider: 'unsloth', baseUrl: 'http://localhost:8888/v1' },
+	];
+	const found: Array<{ provider: string; baseUrl: string; models: string[] }> = [];
+	await Promise.all(
+		candidates.map(async (c) => {
+			try {
+				const r = await t.request({ url: `${c.baseUrl}/models`, method: 'GET', headers: {} });
+				if (r.status >= 200 && r.status < 300) {
+					const j = JSON.parse(r.text) as { data?: Array<{ id?: string }>; models?: Array<{ id?: string; name?: string }> };
+					const arr = j.data ?? j.models ?? [];
+					const models = arr.map((m) => String(m.id ?? (m as { name?: string }).name ?? '')).filter(Boolean);
+					if (models.length) found.push({ ...c, models });
+				}
+			} catch {
+				/* server not running */
+			}
+		}),
+	);
+	return found;
+}
 
 function url(ep: Endpoint, path: string): string {
 	return normalizeBaseUrl(ep.baseUrl) + path;
@@ -213,9 +250,10 @@ export function openaiBody(ep: Endpoint, msgs: ChatMsg[], o: ChatOptions, stream
 		return { role: m.role, content: m.content };
 	});
 	const body: Record<string, unknown> = { model: ep.model, messages, stream };
-	if (o.temperature !== undefined) body.temperature = o.temperature;
+	const reasoning = isReasoningModel(ep.model);
+	if (o.temperature !== undefined && !reasoning) body.temperature = o.temperature;
 	if (o.maxTokens) {
-		if (ep.provider === 'openai') body.max_completion_tokens = o.maxTokens;
+		if (ep.provider === 'openai' || reasoning) body.max_completion_tokens = o.maxTokens;
 		else body.max_tokens = o.maxTokens;
 	}
 	if (o.tools?.length) body.tools = o.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
@@ -260,7 +298,7 @@ export function anthropicBody(ep: Endpoint, msgs: ChatMsg[], o: ChatOptions, str
 		push(m.role === 'assistant' ? 'assistant' : 'user', blocks);
 	}
 	if (out.length && out[0].role !== 'user') out.unshift({ role: 'user', content: [{ type: 'text', text: '…' }] });
-	const body: Record<string, unknown> = { model: ep.model, messages: out, max_tokens: o.maxTokens || 4096, stream };
+	const body: Record<string, unknown> = { model: ep.model, messages: out, max_tokens: o.maxTokens || 8192, stream };
 	if (system) body.system = system;
 	if (o.temperature !== undefined) body.temperature = Math.min(1, o.temperature);
 	if (o.tools?.length) body.tools = o.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
@@ -333,7 +371,11 @@ export class ResponseAccumulator {
 		for (const tc of d.tool_calls ?? []) {
 			const idx = typeof tc.index === 'number' ? tc.index : this.tools.size;
 			let t = this.tools.get(idx);
-			if (!t) {
+			if (t && tc.id && t.id && t.id !== tc.id && !t.id.startsWith('call_')) {
+				const nextIdx = Math.max(idx + 1, this.tools.size);
+				t = { id: tc.id, name: '', args: '' };
+				this.tools.set(nextIdx, t);
+			} else if (!t) {
 				t = { id: tc.id || `call_${idx}_${Date.now().toString(36)}`, name: '', args: '' };
 				this.tools.set(idx, t);
 			}
@@ -448,6 +490,8 @@ async function chatOnce(t: Transport, ep: Endpoint, msgs: ChatMsg[], o: ChatOpti
 					if (done) break;
 					p.push(dec.decode(value, { stream: true }));
 				}
+				const tail = dec.decode();
+				if (tail) p.push(tail);
 				p.end();
 			} catch (e) {
 				if (isAbort(e) || o.signal?.aborted) {
@@ -455,6 +499,8 @@ async function chatOnce(t: Transport, ep: Endpoint, msgs: ChatMsg[], o: ChatOpti
 					return { ...r, finish: 'aborted' };
 				}
 				throw e instanceof AiError ? e : networkError(ep, e);
+			} finally {
+				reader.releaseLock?.();
 			}
 			return acc.result();
 		}
@@ -484,7 +530,14 @@ async function chatOnce(t: Transport, ep: Endpoint, msgs: ChatMsg[], o: ChatOpti
  * with max_completion_tokens, or without tools when the model rejects those parameters.
  */
 export async function chat(t: Transport, ep: Endpoint, msgs: ChatMsg[], o: ChatOptions = {}): Promise<ChatResult> {
-	let opts = { ...o };
+	const qKey = `${ep.provider}:${ep.model}`;
+	const known = modelQuirks.get(qKey);
+	let opts = {
+		...o,
+		...(known?.noTools ? { tools: undefined } : {}),
+		...(known?.noTemp ? { temperature: undefined } : {}),
+		...(known?.noMaxTokens ? { maxTokens: undefined } : {}),
+	};
 	let toolsDropped = false;
 	for (let attempt = 0; attempt < 4; attempt++) {
 		try {
@@ -493,12 +546,20 @@ export async function chat(t: Transport, ep: Endpoint, msgs: ChatMsg[], o: ChatO
 		} catch (e) {
 			if (!(e instanceof AiError) || e.status !== 400) throw e;
 			const d = e.detail.toLowerCase();
-			if (opts.tools?.length && /tool|function/.test(d)) {
+			if (
+				opts.tools?.length &&
+				/(?:does not|doesn't|not|cannot|can't|no)\s+(?:support|allow|accept).{0,24}(?:tool|function)|(?:tool|function).{0,24}(?:not supported|unsupported)|unknown (?:field|parameter).{0,24}(?:tool|function)/i.test(d)
+			) {
 				opts = { ...opts, tools: undefined };
 				toolsDropped = true;
-			} else if (opts.temperature !== undefined && /temperature/.test(d)) opts = { ...opts, temperature: undefined };
-			else if (opts.maxTokens && /max_tokens|max_completion_tokens/.test(d)) opts = { ...opts, maxTokens: undefined };
-			else throw e;
+				modelQuirks.set(qKey, { ...modelQuirks.get(qKey), noTools: true });
+			} else if (opts.temperature !== undefined && /temperature/.test(d)) {
+				opts = { ...opts, temperature: undefined };
+				modelQuirks.set(qKey, { ...modelQuirks.get(qKey), noTemp: true });
+			} else if (opts.maxTokens && /max_tokens|max_completion_tokens/.test(d)) {
+				opts = { ...opts, maxTokens: undefined };
+				modelQuirks.set(qKey, { ...modelQuirks.get(qKey), noMaxTokens: true });
+			} else throw e;
 		}
 	}
 	throw new AiError(tx('Il provider ha rifiutato la richiesta.'));
@@ -538,11 +599,21 @@ export async function embed(t: Transport, ep: Endpoint, input: string[]): Promis
 		throw networkError(ep, e);
 	}
 	if (r.status >= 400) throw friendlyError(ep, r.status, r.text);
-	const j = parseJson<{ data?: { embedding: number[]; index?: number }[] }>(r.text);
-	const data = j.data ?? [];
+	let j: { data?: { embedding: number[]; index?: number }[] };
+	try {
+		j = parseJson<{ data?: { embedding: number[]; index?: number }[] }>(r.text);
+	} catch {
+		throw new AiError(tx('Risposta di embedding non valida'));
+	}
+	const data = Array.isArray(j.data) ? j.data : [];
 	const out = new Array<number[]>(input.length);
-	data.forEach((d, i) => (out[d.index ?? i] = d.embedding));
-	if (out.some((v) => !Array.isArray(v))) throw new AiError(tx('Risposta di embedding incompleta'));
+	data.forEach((d, i) => {
+		const idx = typeof d.index === 'number' && d.index >= 0 && d.index < input.length ? d.index : i;
+		out[idx] = d.embedding;
+	});
+	if (out.some((v) => !Array.isArray(v) || !v.length || v.some((x) => typeof x !== 'number' || !Number.isFinite(x)))) {
+		throw new AiError(tx('Risposta di embedding incompleta'));
+	}
 	return out;
 }
 

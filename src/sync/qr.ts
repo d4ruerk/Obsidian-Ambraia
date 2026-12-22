@@ -93,7 +93,7 @@ export function encodeQrMatrix(text: string): boolean[][] {
 		const headerBytes = ver < 10 ? 2 : 3; // 4-bit mode + 8/16-bit len + 4-bit terminator
 		if (bytes.length + headerBytes <= dataBytes) break;
 	}
-	if (ver > 14) ver = 14;
+	if (ver > 14) throw new Error(`QR payload too large (${bytes.length} bytes, max version 14)`);
 
 	const totalCw = TOTAL_CODEWORDS[ver];
 	const ecPerBlock = EC_CODEWORDS_L[ver];
@@ -313,6 +313,28 @@ function penalty(mat: number[][]): number {
 			if (v === mat[r][c + 1] && v === mat[r + 1][c] && v === mat[r + 1][c + 1]) score += 3;
 		}
 	}
+	// ISO/IEC 18004 Rule 3: finder-like patterns (1:1:3:1:1 with 4 light modules on either side)
+	const p1 = [1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0];
+	const p2 = [0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1];
+	const matchAt = (arr: number[], start: number, pat: number[]) => pat.every((v, k) => arr[start + k] === v);
+	for (let r = 0; r < n; r++) {
+		for (let c = 0; c <= n - 11; c++) {
+			if (matchAt(mat[r], c, p1) || matchAt(mat[r], c, p2)) score += 40;
+		}
+	}
+	for (let c = 0; c < n; c++) {
+		const col = mat.map((row) => row[c]);
+		for (let r = 0; r <= n - 11; r++) {
+			if (matchAt(col, r, p1) || matchAt(col, r, p2)) score += 40;
+		}
+	}
+	// ISO/IEC 18004 Rule 4: balance of dark vs light modules
+	let dark = 0;
+	for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (mat[r][c]) dark++;
+	const pct = (dark * 100) / (n * n);
+	const prev5 = Math.floor(pct / 5) * 5;
+	const next5 = Math.ceil(pct / 5) * 5;
+	score += Math.min(Math.abs(prev5 - 50) / 5, Math.abs(next5 - 50) / 5) * 10;
 	return score;
 }
 

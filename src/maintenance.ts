@@ -13,6 +13,8 @@ export interface MaintenanceReport {
 	stateFiles: number;
 	/** bytes freed in the state folder (approximate) */
 	bytes: number;
+	/** failed compaction operations */
+	errors?: number;
 }
 
 const EMPTY_FM = /^---\r?\n(?:[ \t]*\r?\n)*---[ \t]*(?:\r?\n|$)/;
@@ -53,27 +55,35 @@ export class Maintenance {
 		if (!notes && Date.now() - last < WEEK) return;
 		const go = async () => {
 			try {
-				if (notes) await this.run();
-				else {
-					const r: MaintenanceReport = { notes: 0, settings: 0, stateFiles: 0, bytes: 0 };
+				if (notes) {
+					const r = await this.run();
+					if (r.errors === 0) {
+						this.plugin.settings.maintenanceVersion = MAINTENANCE_VERSION;
+						await this.plugin.saveSettings();
+					}
+				} else {
+					const r: MaintenanceReport = { notes: 0, settings: 0, stateFiles: 0, bytes: 0, errors: 0 };
 					r.settings = await this.pruneSettings();
 					await this.pruneState(r);
 				}
 				ls.saveLocalStorage?.(KEY, String(Date.now()));
-				if (notes) {
-					this.plugin.settings.maintenanceVersion = MAINTENANCE_VERSION;
-					await this.plugin.saveSettings();
-				}
 			} catch {
 				/* tried again on the next start */
 			}
 		};
+		let idleId: number | null = null;
+		const win = window as unknown as {
+			requestIdleCallback?(cb: () => void, o?: { timeout: number }): number;
+			cancelIdleCallback?(id: number): void;
+		};
 		const t = window.setTimeout(() => {
-			const win = window as unknown as { requestIdleCallback?(cb: () => void, o?: { timeout: number }): number };
-			if (typeof win.requestIdleCallback === 'function') win.requestIdleCallback(() => void go(), { timeout: 30_000 });
+			if (typeof win.requestIdleCallback === 'function') idleId = win.requestIdleCallback(() => { idleId = null; void go(); }, { timeout: 30_000 });
 			else void go();
 		}, delay);
-		this.plugin.register(() => window.clearTimeout(t));
+		this.plugin.register(() => {
+			window.clearTimeout(t);
+			if (idleId !== null && typeof win.cancelIdleCallback === 'function') win.cancelIdleCallback(idleId);
+		});
 	}
 
 	run(): Promise<MaintenanceReport> {
@@ -82,7 +92,7 @@ export class Maintenance {
 	}
 
 	private async doRun(): Promise<MaintenanceReport> {
-		const r: MaintenanceReport = { notes: 0, settings: 0, stateFiles: 0, bytes: 0 };
+		const r: MaintenanceReport = { notes: 0, settings: 0, stateFiles: 0, bytes: 0, errors: 0 };
 		await this.compactNotes(r);
 		r.settings = await this.pruneSettings();
 		await this.pruneState(r);
@@ -97,7 +107,8 @@ export class Maintenance {
 		if (!keys.length) return true;
 		const key = this.plugin.settings.bannerKey;
 		const iconKey = this.plugin.settings.iconKey;
-		for (const k of [iconKey, key, ...ICON_KEYS, ...BANNER_KEYS]) if (k in fm && blank(fm[k])) return true;
+		const ownedKeys = new Set([iconKey, key, ...(iconKey === 'icon' ? ICON_KEYS : []), ...(key === 'banner' ? BANNER_KEYS : [])]);
+		for (const k of ownedKeys) if (k in fm && blank(fm[k])) return true;
 		if ('banner-y' in fm) return true;
 		if ('banner_y' in fm && Math.round(Number(fm.banner_y)) === 50) return true;
 		return false;
@@ -115,6 +126,7 @@ export class Maintenance {
 			try {
 				if (await this.compactNote(f)) r.notes++;
 			} catch {
+				r.errors = (r.errors ?? 0) + 1;
 				/* unreadable or changed meanwhile: next time */
 			}
 		}
@@ -125,9 +137,10 @@ export class Maintenance {
 		let touched = false;
 		let empty = false;
 		const fm0 = this.app.metadataCache.getFileCache(f)?.frontmatter;
+		const ownedKeys = new Set([s.iconKey, s.bannerKey, ...(s.iconKey === 'icon' ? ICON_KEYS : []), ...(s.bannerKey === 'banner' ? BANNER_KEYS : [])]);
 		if (fm0 && Object.keys(fm0).some((k) => k !== 'position')) {
 			await this.app.fileManager.processFrontMatter(f, (fm: Record<string, unknown>) => {
-				for (const k of new Set([s.iconKey, s.bannerKey, ...ICON_KEYS, ...BANNER_KEYS]))
+				for (const k of ownedKeys)
 					if (k in fm && blank(fm[k])) {
 						delete fm[k];
 						touched = true;
@@ -156,6 +169,9 @@ export class Maintenance {
 
 	/** Forgets icons, views, favourites and space items of files that no longer exist. */
 	private async pruneSettings(): Promise<number> {
+		// Never prune while an enabled cloud sync has not completed a full cycle in this session (A3)
+		const activeSyncs = this.plugin.sync?.managers.filter((m) => m.t.enabled && m.connected) ?? [];
+		if (activeSyncs.some((m) => !m.hasCompletedCycle)) return 0;
 		const s = this.plugin.settings;
 		const v = this.app.vault;
 		const exists = (p: string) => p === '' || p === '/' || !!v.getAbstractFileByPath(p);
@@ -208,7 +224,19 @@ export class Maintenance {
 			if (!(await a.exists(dir))) return;
 			const ids = new Set(s.syncTargets.map((t) => t.id));
 			const { files } = await a.list(dir);
+			const now = Date.now();
 			for (const f of files) {
+				// Clean orphaned temp files older than 10 min and corrupt backups older than 30 days (#48)
+				if (/\/sync-state[^/]*\.tmp$/.test(f)) {
+					const st = await a.stat(f).catch(() => null);
+					if (st && now - st.mtime > 10 * 60_000) await rm(f);
+					continue;
+				}
+				if (/\.corrupt(?:\.\d+)?$/.test(f)) {
+					const st = await a.stat(f).catch(() => null);
+					if (st && now - st.mtime > 30 * 86400_000) await rm(f);
+					continue;
+				}
 				const m = /\/sync-state(?:-([^/]+))?\.json$/.exec(f);
 				if (!m) continue;
 				const id = m[1] ?? 'main';

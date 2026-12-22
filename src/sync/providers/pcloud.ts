@@ -35,7 +35,7 @@ export class PCloud implements RemoteAPI {
 
 	constructor(
 		private http: HttpFn,
-		private token: () => Promise<string>,
+		private token: (force?: boolean) => Promise<string>,
 		/** api.pcloud.com (US) or eapi.pcloud.com (EU) */
 		private host: string,
 		private folder: string,
@@ -100,7 +100,9 @@ export class PCloud implements RemoteAPI {
 	async createRoot(): Promise<RemoteFile> {
 		let parent = 0;
 		let m: Meta | null = null;
-		for (const name of this.folder.split('/')) {
+		const segs = this.folder.split('/').map((s) => s.trim()).filter(Boolean);
+		if (!segs.length) throw new HttpError(400, 'pCloud: empty folder path');
+		for (const name of segs) {
 			m = this.meta(await this.call('createfolderifnotexists', { folderid: parent, name }));
 			parent = m.folderid!;
 		}
@@ -166,11 +168,16 @@ export class PCloud implements RemoteAPI {
 		return this.put(name, parentId, data);
 	}
 
-	async update(id: string, data: ArrayBuffer): Promise<RemoteFile> {
+	async update(id: string, data: ArrayBuffer, prev?: RemoteFile): Promise<RemoteFile> {
 		let i = this.info.get(id);
-		if (!i) {
+		if (prev?.rev || !i) {
 			const m = this.meta(await this.call('stat', { fileid: num(id) }));
+			const curRev = `${m.hash}-${m.size}`;
+			if (prev?.rev && curRev !== prev.rev) {
+				throw new HttpError(409, 'pCloud: remote file changed concurrently');
+			}
 			i = { parent: `d${m.parentfolderid}`, name: m.name };
+			this.info.set(id, i);
 		}
 		// uploading over the same name creates a new revision of the same file
 		return this.put(i.name, i.parent, data);
@@ -197,8 +204,19 @@ export class PCloud implements RemoteAPI {
 	async download(id: string): Promise<ArrayBuffer> {
 		const r = await this.call('getfilelink', { fileid: num(id), forcedownload: 1 });
 		if (!r.hosts?.length || !r.path) throw new HttpError(404, 'pCloud: no link');
-		const res = await apiRequest(this.http, null, { url: `https://${r.hosts[0]}${r.path}`, method: 'GET' }, { label: 'pCloud' });
-		return res.arrayBuffer;
+		const allowTest = this.host.endsWith('.pcloud.test');
+		const hosts = r.hosts.filter((h) => /^[a-z0-9.-]+\.pcloud\.com$/i.test(h) || (allowTest && /^[a-z0-9.-]+\.pcloud\.test$/i.test(h)));
+		if (!hosts.length) throw new HttpError(502, 'pCloud: invalid download host');
+		let lastErr: unknown;
+		for (const h of hosts) {
+			try {
+				const res = await apiRequest(this.http, null, { url: `https://${h}${r.path}`, method: 'GET' }, { label: 'pCloud' });
+				return res.arrayBuffer;
+			} catch (e) {
+				lastErr = e;
+			}
+		}
+		throw lastErr ?? new NetworkError('pCloud: all download mirrors failed');
 	}
 
 	async account(): Promise<string> {

@@ -155,6 +155,20 @@ export class CalendarItemModal extends Modal {
 		renderDateTimeFields();
 
 		// 3. Ripetizione
+		const untilWrap = contentEl.createDiv({ cls: 'ambraia-cal-until-wrap' });
+		const renderUntil = () => {
+			untilWrap.empty();
+			if (!this.item.recurrence || this.item.recurrence === 'none') return;
+			new Setting(untilWrap)
+				.setName(tx('Ripeti fino al'))
+				.setDesc(tx('Data facoltativa di fine della ricorrenza.'))
+				.addText((t) => {
+					t.inputEl.type = 'date';
+					t.setValue(this.item.until || '').onChange((v) => {
+						this.item.until = v || undefined;
+					});
+				});
+		};
 		new Setting(contentEl)
 			.setName(tx('Ripetizione'))
 			.setDesc(tx('Ricorrenza automatica nel calendario.'))
@@ -166,8 +180,10 @@ export class CalendarItemModal extends Modal {
 				d.addOption('yearly', tx('Ogni anno'));
 				d.setValue(this.item.recurrence || 'none').onChange((v) => {
 					this.item.recurrence = v as RecurrenceType;
+					renderUntil();
 				});
 			});
+		renderUntil();
 
 		// 4. Note collegate
 		new Setting(contentEl)
@@ -219,16 +235,23 @@ export class CalendarItemModal extends Modal {
 
 		// Barra dei pulsanti
 		const footer = contentEl.createDiv({ cls: 'ambraia-modal-footer ambraia-cal-modal-footer' });
+		let busy = false;
 		if (this.isEdit && this.item.id) {
 			const delBtn = footer.createEl('button', {
 				cls: 'mod-warning ambraia-cal-del-btn',
 				text: tx('Elimina'),
 			});
 			delBtn.onclick = async () => {
-				if (this.item.id) {
+				if (busy || !this.item.id) return;
+				busy = true;
+				delBtn.disabled = true;
+				try {
 					await this.plugin.calendarStore.deleteItem(this.item.id);
 					this.onSave?.();
 					this.close();
+				} finally {
+					busy = false;
+					delBtn.disabled = false;
 				}
 			};
 		}
@@ -239,6 +262,7 @@ export class CalendarItemModal extends Modal {
 
 		const saveBtn = rightBtns.createEl('button', { cls: 'mod-cta', text: tx('Salva') });
 		saveBtn.onclick = async () => {
+			if (busy) return;
 			const title = (this.item.title || '').trim();
 			if (!title) {
 				new Notice(tx('Il titolo è obbligatorio.'));
@@ -248,6 +272,13 @@ export class CalendarItemModal extends Modal {
 			}
 			const date = this.item.date || this.initialDate;
 			const endDate = this.item.allDay ? date : (this.item.endDate && this.item.endDate >= date ? this.item.endDate : date);
+			const startTime = this.item.allDay ? undefined : this.item.startTime || '09:00';
+			const endTime = this.item.allDay ? undefined : this.item.endTime || '10:00';
+			if (!this.item.allDay && endDate === date && startTime && endTime && endTime < startTime) {
+				new Notice(tx('L’orario di fine non può precedere l’orario di inizio.'));
+				return;
+			}
+			const until = this.item.recurrence && this.item.recurrence !== 'none' && this.item.until && this.item.until >= date ? this.item.until : undefined;
 
 			const payload = {
 				title,
@@ -255,20 +286,28 @@ export class CalendarItemModal extends Modal {
 				date,
 				endDate,
 				allDay: !!this.item.allDay,
-				startTime: this.item.allDay ? undefined : this.item.startTime || '09:00',
-				endTime: this.item.allDay ? undefined : this.item.endTime || '10:00',
+				startTime,
+				endTime,
 				recurrence: this.item.recurrence || 'none',
+				until,
 				notes: this.selectedNotes,
 				completed: this.item.completed ?? false,
 			};
 
-			if (this.isEdit && this.item.id) {
-				await this.plugin.calendarStore.updateItem(this.item.id, payload);
-			} else {
-				await this.plugin.calendarStore.addItem(payload);
+			busy = true;
+			saveBtn.disabled = true;
+			try {
+				if (this.isEdit && this.item.id) {
+					await this.plugin.calendarStore.updateItem(this.item.id, payload);
+				} else {
+					await this.plugin.calendarStore.addItem(payload);
+				}
+				this.onSave?.();
+				this.close();
+			} finally {
+				busy = false;
+				saveBtn.disabled = false;
 			}
-			this.onSave?.();
-			this.close();
 		};
 	}
 

@@ -58,6 +58,9 @@ export interface MergeResult {
 	clean: boolean;
 }
 
+const hasCrlf = (t: string) => t.includes('\r\n');
+const normEol = (t: string) => t.replace(/\r\n/g, '\n');
+
 /**
  * @param base content at the last sync ('' for a file created on both devices at once)
  * @param ours local content, @param theirs cloud content
@@ -66,14 +69,19 @@ export interface MergeResult {
  */
 export function merge3(base: string, ours: string, theirs: string, oursNewer: boolean): MergeResult | null {
 	if (ours === theirs) return { text: ours, clean: true };
-	if (base === ours) return { text: theirs, clean: true };
-	if (base === theirs) return { text: ours, clean: true };
+	const useCrlf = hasCrlf(ours) || (!ours.includes('\n') && hasCrlf(theirs));
+	const baseN = normEol(base);
+	const oursN = normEol(ours);
+	const theirsN = normEol(theirs);
+	if (oursN === theirsN) return { text: oursNewer ? ours : theirs, clean: true };
+	if (baseN === oursN) return { text: theirs, clean: true };
+	if (baseN === theirsN) return { text: ours, clean: true };
 	// the final newline is not a line of its own (otherwise two appends would look like a clash)
-	const nl = ours.endsWith('\n') || theirs.endsWith('\n');
+	const nl = oursN.endsWith('\n') || theirsN.endsWith('\n');
 	const lines = (t: string) => (t === '' ? [] : (t.endsWith('\n') ? t.slice(0, -1) : t).split('\n'));
-	const O = lines(base);
-	const A = lines(ours);
-	const B = lines(theirs);
+	const O = lines(baseN);
+	const A = lines(oursN);
+	const B = lines(theirsN);
 	const ma = matches(O, A);
 	const mb = matches(O, B);
 	if (!ma || !mb) return null;
@@ -105,7 +113,8 @@ export function merge3(base: string, ours: string, theirs: string, oursNewer: bo
 		ja = ea + 1;
 		jb = eb + 1;
 	}
-	return { text: out.join('\n') + (nl && out.length ? '\n' : ''), clean };
+	const joined = out.join('\n') + (nl && out.length ? '\n' : '');
+	return { text: useCrlf ? joined.replace(/\n/g, '\r\n') : joined, clean };
 }
 
 /**
@@ -114,10 +123,14 @@ export function merge3(base: string, ours: string, theirs: string, oursNewer: bo
  */
 export function merge2(older: string, newer: string): string | null {
 	if (older === newer) return older;
-	const nl = older.endsWith('\n') || newer.endsWith('\n');
+	const useCrlf = hasCrlf(newer) || (!newer.includes('\n') && hasCrlf(older));
+	const olderN = normEol(older);
+	const newerN = normEol(newer);
+	if (olderN === newerN) return newer;
+	const nl = olderN.endsWith('\n') || newerN.endsWith('\n');
 	const lines = (t: string) => (t === '' ? [] : (t.endsWith('\n') ? t.slice(0, -1) : t).split('\n'));
-	const A = lines(older);
-	const B = lines(newer);
+	const A = lines(olderN);
+	const B = lines(newerN);
 	const m = matches(A, B);
 	if (!m) return null;
 	const out: string[] = [];
@@ -133,7 +146,8 @@ export function merge2(older: string, newer: string): string | null {
 		j = m[i] + 1;
 	}
 	out.push(...chunk, ...B.slice(j));
-	return out.join('\n') + (nl && out.length ? '\n' : '');
+	const joined = out.join('\n') + (nl && out.length ? '\n' : '');
+	return useCrlf ? joined.replace(/\n/g, '\r\n') : joined;
 }
 
 /** UTF-8 text, or null for binary content. */

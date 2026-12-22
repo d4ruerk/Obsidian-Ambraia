@@ -53,6 +53,9 @@ import { afterUnload } from './lifecycle';
 import { RibbonTools } from './ui/ribbon';
 import { PROVIDER_IDS, ProviderId } from './sync/providers';
 import { SharingFeature } from './share/feature';
+import { numberedTasksExtension, registerNumberedTasksPostProcessor, renumberTasksInText } from './editor/numberedTasks';
+import { jxlCache } from './media/jxlRenderer';
+import { autoOptimizeFile } from './media/imageOptimizer';
 
 export const DATABASE_VIEW = 'ambraia-database';
 export const DB_LANG = 'ambraia';
@@ -248,9 +251,10 @@ export default class AmbraiaPlugin extends Plugin {
 		// ----- Editor tools
 		this.registerEditorSuggest(new SlashSuggest(this));
 		this.registerEditorSuggest(new MentionSuggest(this));
-		this.registerEditorExtension([selectionToolbar(this), linkIconExtension(this), shortcutsExtension(this), calloutLivePreviewExtension()]);
+		this.registerEditorExtension([selectionToolbar(this), linkIconExtension(this), shortcutsExtension(this), calloutLivePreviewExtension(), numberedTasksExtension(this)]);
 		this.registerMarkdownPostProcessor(linkIconPostProcessor(this));
 		this.registerMarkdownPostProcessor(calloutPostProcessor());
+		registerNumberedTasksPostProcessor(this);
 		this.readingBar = new ReadingSelectionBar(this);
 		this.readingBar.load();
 		this.imageTools = new ImageClickTools(this);
@@ -280,27 +284,49 @@ export default class AmbraiaPlugin extends Plugin {
 		this.maintenance = new Maintenance(this);
 
 		this.app.workspace.onLayoutReady(async () => {
+			this.registerEvent(this.app.vault.on('create', (f) => {
+				if (f instanceof TFile) void autoOptimizeFile(this, f);
+			}));
 			// started after layout-ready so the initial vault indexing is not mistaken for edits
-			await this.sync.init(statusEl);
-			await this.shares.load();
-			this.maintenance.schedule();
-			this.applyLinkUpdates();
-			this.placeAiRibbon();
-			// the separate navigator of 1.x is now part of the file explorer: close its old panel
-			this.app.workspace.detachLeavesOfType('ambraia-navigator');
-			// a chat panel restored from the saved layout while the AI is off would leave its icon in the sidebar
-			if (!this.settings.aiEnabled) this.app.workspace.detachLeavesOfType(AI_CHAT_VIEW);
-			if (this.settings.calendarOnStart && !this.app.workspace.getLeavesOfType(CALENDAR_VIEW).length) await this.activateCalendar(false);
-			const md = this.app.workspace.getActiveViewOfType(MarkdownView);
-			if (md) this.lastMarkdownView = md;
+			try {
+				await this.sync.init(statusEl);
+			} catch (e) {
+				console.error('Ambraia sync init failed:', e);
+			}
+			try {
+				await this.shares.load();
+			} catch (e) {
+				console.error('Ambraia shares load failed:', e);
+			}
+			try {
+				this.maintenance.schedule();
+			} catch (e) {
+				console.error('Ambraia maintenance schedule failed:', e);
+			}
+			try {
+				this.applyLinkUpdates();
+			} catch {
+				/* ignore */
+			}
+			try {
+				this.placeAiRibbon();
+			} catch {
+				/* ignore */
+			}
+			try {
+				// the separate navigator of 1.x is now part of the file explorer: close its old panel
+				this.app.workspace.detachLeavesOfType('ambraia-navigator');
+				// a chat panel restored from the saved layout while the AI is off would leave its icon in the sidebar
+				if (!this.settings.aiEnabled) this.app.workspace.detachLeavesOfType(AI_CHAT_VIEW);
+				if (this.settings.calendarOnStart && !this.app.workspace.getLeavesOfType(CALENDAR_VIEW).length) await this.activateCalendar(false);
+				const md = this.app.workspace.getActiveViewOfType(MarkdownView);
+				if (md) this.lastMarkdownView = md;
+			} catch {
+				/* ignore */
+			}
 		});
 	}
 
-	/**
-	 * Restores what Ambraia changed in Obsidian before it is removed. `wipe` also deletes the
-	 * device data (state folder, AI index, settings copy, keychain entries). Notes are never touched.
-	 * Returns problems worth telling the user (empty when everything went fine).
-	 */
 	/**
 	 * Removes what Ambraia keeps on this device outside the notes, after Obsidian has uninstalled it
 	 * (see lifecycle.ts): this device leaves the device list, keychain entries and local-storage keys
@@ -346,6 +372,7 @@ export default class AmbraiaPlugin extends Plugin {
 		this.imageTools?.unload();
 		this.ribbon?.unload();
 		this.ai?.unload();
+		jxlCache.clear();
 		document.body.removeClasses([...this.bodyClasses(), 'ambraia-hide-native-sync', 'ambraia-settings-hover']);
 		// stops the sync; if Obsidian is uninstalling Ambraia, its device data is then removed
 		void afterUnload(this);
@@ -368,15 +395,15 @@ export default class AmbraiaPlugin extends Plugin {
 		}
 		const data = stored ?? {};
 		this.settings = { ...DEFAULT_SETTINGS, ...data };
-		for (const k of Object.keys(this.settings)) if (!(k in DEFAULT_SETTINGS) && k !== 'aiKeysFallback' && k !== 'credentialsFallback' && !k.startsWith('sync')) delete (this.settings as unknown as Record<string, unknown>)[k];
+		for (const k of Object.keys(this.settings)) if (!(k in DEFAULT_SETTINGS) && k !== 'aiKeysFallback' && k !== 'credentialsFallback') delete (this.settings as unknown as Record<string, unknown>)[k];
 		// defensive copies of nested defaults
 		this.settings.pinned = Array.isArray(data.pinned) ? data.pinned : [];
 		this.settings.spaces = Array.isArray(data.spaces) ? data.spaces : [];
 		this.settings.expanded = Array.isArray(data.expanded) ? data.expanded : [];
 		this.settings.syncExcludedNotes = Array.isArray(data.syncExcludedNotes) ? data.syncExcludedNotes.filter((x) => typeof x === 'string' && x.length > 0) : [];
 		this.settings.ribbonCustom = Array.isArray(data.ribbonCustom) ? data.ribbonCustom.filter((c) => c && typeof c.command === 'string' && typeof c.id === 'string').map((c) => ({ ...c, icon: c.icon || 'terminal-square', label: c.label || c.command })) : [];
-		this.settings.icons = data.icons && typeof data.icons === 'object' ? data.icons : {};
-		this.settings.folderViews = data.folderViews && typeof data.folderViews === 'object' ? data.folderViews : {};
+		this.settings.icons = data.icons && typeof data.icons === 'object' && !Array.isArray(data.icons) ? { ...data.icons } : {};
+		this.settings.folderViews = data.folderViews && typeof data.folderViews === 'object' && !Array.isArray(data.folderViews) ? { ...data.folderViews } : {};
 		const obj = <T,>(v: T | undefined): T => (v && typeof v === 'object' && !Array.isArray(v) ? { ...v } : ({} as T));
 		// shared links: only https addresses (the viewer and the relay must not be downgraded)
 		const https = (v: unknown, d: string) => (typeof v === 'string' && /^https:\/\/[^\s#]+$/i.test(v.trim()) ? v.trim() : d);
@@ -384,38 +411,57 @@ export default class AmbraiaPlugin extends Plugin {
 		this.settings.shareRelayUrl = https(data.shareRelayUrl, DEFAULT_SETTINGS.shareRelayUrl).replace(/\/+$/, '');
 		this.settings.aiModels = Array.isArray(data.aiModels) ? data.aiModels.filter((m) => m && typeof m.model === 'string').map((m) => ({ ...m })) : [];
 		this.settings.aiProviderUrls = obj(data.aiProviderUrls);
-		// security: legacy plaintext secrets are moved to the OS secret storage
+		// security: legacy plaintext secrets are moved to the OS secret storage (preserve fallback if keychain fails, M6/#149)
 		const legacyKeys = obj(data.aiKeysFallback);
 		const legacyCreds = (data as { credentialsFallback?: string }).credentialsFallback;
 		let migrated = false;
+		let secretMigrationOk = true;
 		try {
-			for (const [k, v] of Object.entries(legacyKeys)) if (v && !this.app.secretStorage.getSecret('ambraia-ai-' + k)) this.app.secretStorage.setSecret('ambraia-ai-' + k, v);
-			if (legacyCreds && !this.app.secretStorage.getSecret('ambraia-google-drive')) this.app.secretStorage.setSecret('ambraia-google-drive', legacyCreds);
+			for (const [k, v] of Object.entries(legacyKeys)) {
+				if (v && !this.app.secretStorage.getSecret('ambraia-ai-' + k)) {
+					this.app.secretStorage.setSecret('ambraia-ai-' + k, v);
+				}
+			}
+			if (legacyCreds && !this.app.secretStorage.getSecret('ambraia-google-drive')) {
+				this.app.secretStorage.setSecret('ambraia-google-drive', legacyCreds);
+			}
 			migrated = Object.keys(legacyKeys).length > 0 || !!legacyCreds;
 		} catch {
-			/* secret storage unavailable: drop them anyway */
+			secretMigrationOk = false;
+			if (Object.keys(legacyKeys).length > 0 || legacyCreds) {
+				new Notice(tx('Ambraia: portachiavi non disponibile, le chiavi precedenti sono state conservate.'));
+			}
 		}
-		delete this.settings.aiKeysFallback;
-		delete (this.settings as { credentialsFallback?: string }).credentialsFallback;
+		if (secretMigrationOk) {
+			delete this.settings.aiKeysFallback;
+			delete (this.settings as { credentialsFallback?: string }).credentialsFallback;
+		}
 		// KDF is unified on Argon2id in v2; strip any legacy syncKdf property
 		delete (this.settings as unknown as Record<string, unknown>).syncKdf;
 		// a font option of 1.x/2.x is now "Standard" (system fonts only)
 		if (!['standard', 'serif', 'mono'].includes(this.settings.font)) this.settings.font = 'standard';
 		delete (this.settings as unknown as Record<string, unknown>).showProperties;
+		// Validate AI settings BEFORE saving (#328)
+		this.settings.aiEmbedding = data.aiEmbedding && typeof data.aiEmbedding.model === 'string' ? { ...data.aiEmbedding } : null;
+		if (!['chat', 'vault', 'agent'].includes(this.settings.aiDefaultMode)) this.settings.aiDefaultMode = 'chat';
+		if (!['ask', 'auto', 'never'].includes(this.settings.aiWrites)) this.settings.aiWrites = 'ask';
+		// 1.0.1 one-time migration using settingsSchemaVersion so explicit 'off' stays off (M5)
+		const prevSchema = Number((data as { settingsSchemaVersion?: number }).settingsSchemaVersion ?? 0);
+		const ws = (data as { aiWebSearch?: string }).aiWebSearch;
+		if (prevSchema < 2) {
+			if (ws === 'duckduckgo' || (ws !== 'off' && ws !== 'searxng' && ws !== 'auto')) this.settings.aiWebSearch = 'auto';
+			this.settings.settingsSchemaVersion = 2;
+			migrated = true;
+		} else if (ws !== 'off' && ws !== 'searxng' && ws !== 'auto') {
+			this.settings.aiWebSearch = 'auto';
+		}
+		if (this.settings.aiYoutube !== 'title') this.settings.aiYoutube = 'auto';
 		// 1.0.1: the default "Today's note" button of the file explorer is gone
 		if (Array.isArray(this.settings.navCustom)) this.settings.navCustom = this.settings.navCustom.filter((c) => !(c.id === 'today' && c.command === 'ambraia:daily-today'));
 		else this.settings.navCustom = [];
 		if (this.migrateSyncTargets(data)) migrated = true;
-		if (persist && (restored || migrated || (data as Record<string, unknown>).aiKeysFallback || legacyCreds)) await this.saveSettings();
+		if (persist && (restored || migrated || (secretMigrationOk && ((data as Record<string, unknown>).aiKeysFallback || legacyCreds)))) await this.saveSettings();
 		if (persist) await dropBackup(this.app);
-		this.settings.aiEmbedding = data.aiEmbedding && typeof data.aiEmbedding.model === 'string' ? { ...data.aiEmbedding } : null;
-		if (!['chat', 'vault', 'agent'].includes(this.settings.aiDefaultMode)) this.settings.aiDefaultMode = 'chat';
-		if (!['ask', 'auto', 'never'].includes(this.settings.aiWrites)) this.settings.aiWrites = 'ask';
-		// 1.0.1: DuckDuckGo's result page is no longer read → official APIs ("auto"); a search turned
-		// off on purpose (AI already on) stays off
-		const ws = (data as { aiWebSearch?: string }).aiWebSearch;
-		if (ws === 'duckduckgo' || (ws === 'off' && !this.settings.aiEnabled) || (ws !== 'off' && ws !== 'searxng' && ws !== 'auto')) this.settings.aiWebSearch = 'auto';
-		if (this.settings.aiYoutube !== 'title') this.settings.aiYoutube = 'auto';
 	}
 
 	/** Up to 1.4 a vault had a single cloud service in flat settings: it becomes the service "main". */
@@ -462,14 +508,14 @@ export default class AmbraiaPlugin extends Plugin {
 		return changed;
 	}
 
-	/** data.json changed on another device (synced): apply it, but keep this device's sync switches. */
+	/** data.json changed on another device (synced): apply it, keeping only device-local syncTargets (#320). */
 	async onExternalSettingsChange() {
 		const cur = this.settings;
-		const keep = Object.fromEntries(Object.entries(cur).filter(([k]) => k.startsWith('sync')));
+		const keepTargets = cur.syncTargets;
 		const lang = cur.language;
 		await this.loadSettings(false);
 		const fresh = this.settings;
-		this.settings = Object.assign(cur, fresh, keep);
+		this.settings = Object.assign(cur, fresh, { syncTargets: keepTargets });
 		if (this.settings.language !== lang) setLanguage(this.settings.language);
 		this.applyBodyClasses();
 		this.refreshDecorations();
@@ -496,15 +542,14 @@ export default class AmbraiaPlugin extends Plugin {
 			spaces: s.spaces,
 			icons: s.icons,
 			folderViews: s.folderViews,
-			aiModels: s.aiModels,
-			aiChatModel: s.aiChatModel,
-			aiEmbedding: s.aiEmbedding,
-			aiProviderUrls: s.aiProviderUrls,
 			maintenanceVersion: s.maintenanceVersion,
+			settingsSchemaVersion: s.settingsSchemaVersion,
 		};
 		this.settings = { ...structuredClone(DEFAULT_SETTINGS), ...keep };
 		setLanguage(this.settings.language);
 		await this.saveSettings();
+		this.applyLinkUpdates();
+		this.refreshAiViews?.();
 		this.refreshDecorations();
 		this.sync.settingsChanged();
 	}
@@ -789,7 +834,11 @@ export default class AmbraiaPlugin extends Plugin {
 		// Collect the day's material directly, so this works with every model (also without tool support).
 		const info = (await this.calendarIndex.build(d.clone(), d.clone(), { tasks: true })).get(day);
 		const parts: string[] = [];
-		if (info?.daily) parts.push(tx('<nota titolo="{0}" tipo="nota del giorno">\n{1}\n</nota>', info.daily.basename, (await this.app.vault.cachedRead(info.daily)).slice(0, 8000)));
+		if (info?.daily) {
+			const safeTitle = info.daily.basename.replace(/"/g, "'");
+			const safeBody = (await this.app.vault.cachedRead(info.daily)).slice(0, 8000).replace(/<\/?nota\b/gi, '&lt;nota');
+			parts.push(tx('<nota titolo="{0}" tipo="nota del giorno">\n{1}\n</nota>', safeTitle, safeBody));
+		}
 		if (info?.tasks.length) parts.push(tx('Attività con data ') + day + ':\n' + info.tasks.map((t) => `- [${t.done ? 'x' : ' '}] ${t.text} (in [[${t.file.basename}]])`).join('\n'));
 		if (info?.pages.length) parts.push(tx('Pagine con questa data: ') + info.pages.map((p) => `[[${p.basename}]]`).join(', '));
 		const ask = tx('Fammi un riepilogo di {0}: nota del giorno, attività in scadenza e pagine collegate a quella data. Suggerisci cosa fare.', d.format(tx('dddd D MMMM YYYY')));
@@ -869,9 +918,11 @@ export default class AmbraiaPlugin extends Plugin {
 			const lines = data.split(/\r?\n/);
 			const open = lines[info.lineStart] ?? '';
 			const close = lines[info.lineEnd] ?? '';
-			if (!/^\s*(```+|~~~+)\s*ambraia\b/.test(open) || !/^\s*(```+|~~~+)\s*$/.test(close)) return data;
+			const openM = /^((?:\s*>\s*)*\s*)(```+|~~~+)\s*ambraia\b/.exec(open);
+			if (!openM || !/^(?:\s*>\s*)*\s*(```+|~~~+)\s*$/.test(close)) return data;
 			ok = true;
-			lines.splice(info.lineStart + 1, info.lineEnd - info.lineStart - 1, ...yaml.split('\n'));
+			const prefix = openM[1] ?? '';
+			lines.splice(info.lineStart + 1, info.lineEnd - info.lineStart - 1, ...yaml.split('\n').map((l) => (prefix ? prefix + l : l)));
 			return lines.join(nl);
 		});
 		if (!ok) new Notice(tx('Il blocco del database è cambiato nel frattempo: modifica non salvata.'));
@@ -886,7 +937,7 @@ export default class AmbraiaPlugin extends Plugin {
 	private onExplorerClick(e: MouseEvent) {
 		if (!this.settings.folderNotes || e.button !== 0) return;
 		const t = e.target as HTMLElement;
-		if (t.closest('.collapse-icon, .ambraia-ex-add')) return; // the arrow just toggles
+		if (t.closest('.collapse-icon, .ambraia-ex-add, .is-being-renamed')) return; // the arrow just toggles
 		const title = t.closest<HTMLElement>('.workspace-leaf-content[data-type="file-explorer"] .nav-folder-title');
 		const path = title?.dataset.path;
 		if (!path) return;
@@ -898,6 +949,7 @@ export default class AmbraiaPlugin extends Plugin {
 	}
 
 	async createFolderNote(folder: TFolder) {
+		if (folder.isRoot()) return;
 		const existing = folderNoteFor(this.app, folder);
 		if (existing) return this.app.workspace.getLeaf(false).openFile(existing);
 		const path = `${folder.path}/${folder.name}.md`;
@@ -910,23 +962,29 @@ export default class AmbraiaPlugin extends Plugin {
 		const s = this.settings;
 		let changed = false;
 		const move = (p: string) => (p === old ? f.path : p.startsWith(old + '/') ? f.path + p.slice(old.length) : p);
-		// keep icons, pins, spaces and folder views attached to renamed items
-		for (const k of Object.keys(s.icons)) {
+		// keep icons, pins, spaces, excluded sync notes (A1) and folder views attached to renamed items
+		const nextIcons: Record<string, string> = {};
+		let iconsChanged = false;
+		for (const [k, v] of Object.entries(s.icons)) {
 			const n = move(k);
 			if (n !== k) {
-				s.icons[n] = s.icons[k];
-				delete s.icons[k];
+				iconsChanged = true;
 				changed = true;
 			}
+			nextIcons[n] = v;
 		}
-		for (const k of Object.keys(s.folderViews)) {
+		if (iconsChanged) s.icons = nextIcons;
+		const nextViews: Record<string, import('./settings').DbSavedConfig> = {};
+		let viewsChanged = false;
+		for (const [k, v] of Object.entries(s.folderViews)) {
 			const n = move(k);
 			if (n !== k) {
-				s.folderViews[n] = s.folderViews[k];
-				delete s.folderViews[k];
+				viewsChanged = true;
 				changed = true;
 			}
+			nextViews[n] = v;
 		}
+		if (viewsChanged) s.folderViews = nextViews;
 		const mapList = (l: string[]) => {
 			const n = l.map(move);
 			if (n.some((v, i) => v !== l[i])) changed = true;
@@ -935,6 +993,19 @@ export default class AmbraiaPlugin extends Plugin {
 		s.pinned = mapList(s.pinned);
 		s.expanded = mapList(s.expanded);
 		for (const sp of s.spaces) sp.items = mapList(sp.items);
+		let excludedChanged = false;
+		const nextExcluded = s.syncExcludedNotes.map((p) => {
+			const n = move(p);
+			if (n !== p) {
+				excludedChanged = true;
+				changed = true;
+			}
+			return n;
+		});
+		if (excludedChanged) {
+			s.syncExcludedNotes = [...new Set(nextExcluded)];
+			this.sync?.settingsChanged();
+		}
 
 		// folder renamed -> rename its folder note too (Folder/Folder.md)
 		if (s.folderNotes && f instanceof TFolder) {
@@ -1028,6 +1099,16 @@ export default class AmbraiaPlugin extends Plugin {
 	// ------------------------------------------------------------------ commands
 
 	private registerCommands() {
+		this.addCommand({
+			id: 'renumber-tasks',
+			name: tx('Rinumera lista attività'),
+			icon: 'list-ordered',
+			editorCallback: (editor) => {
+				const cur = editor.getValue();
+				const next = renumberTasksInText(cur);
+				if (next !== cur) editor.setValue(next);
+			},
+		});
 		this.addCommand({
 			id: 'new-page',
 			name: tx('Nuova pagina'),

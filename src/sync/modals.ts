@@ -8,6 +8,7 @@ import { WrongKeyError } from './crypto';
 import { parsePairPayload, PairRedeemSession } from './pairLink';
 import { tx } from '../i18n';
 import { helpToggle } from './help';
+import { copyToClipboard as copyTextSafe } from '../ui/util';
 
 export class MassDeleteModal extends Modal {
 	private chosen = false;
@@ -37,7 +38,7 @@ export class MassDeleteModal extends Modal {
 	}
 	onClose() {
 		this.contentEl.empty();
-		if (!this.chosen) void this.cb('restore');
+		// Neutral dismissal (Esc/backdrop) leaves sync paused instead of forcing 'restore' (#224)
 	}
 }
 
@@ -49,15 +50,17 @@ interface ParsedSyncLog {
 }
 
 function parseSyncLogMessage(msg: string): ParsedSyncLog | null {
-	const sep = msg.indexOf('  ');
+	// Strip optional "[Provider] " prefix added by SyncHub when multiple providers are configured (#18)
+	const clean = msg.replace(/^\[[^\]]+\]\s*/, '');
+	const sep = clean.indexOf('  ');
 	if (sep < 0) return null;
-	const head = msg.slice(0, sep).trim();
+	const head = clean.slice(0, sep).trim();
 	if (!/^[↑↓✕⇄]\d+/.test(head)) return null;
 	const counts = head.split(/\s+/).map((tok) => {
 		const m = /^([↑↓✕⇄])(\d+)$/.exec(tok);
 		return m ? { prefix: m[1], count: m[2] } : { prefix: '', count: tok };
 	});
-	const rawFiles = msg
+	const rawFiles = clean
 		.slice(sep + 2)
 		.split(',')
 		.map((s) => s.trim())
@@ -67,6 +70,39 @@ function parseSyncLogMessage(msg: string): ParsedSyncLog | null {
 		return m ? { prefix: m[1], path: m[2] } : { prefix: '•', path: item };
 	});
 	return { counts, files };
+}
+
+export class PendingPathsModal extends Modal {
+	constructor(
+		app: App,
+		private label: string,
+		private paths: string[],
+		private onSyncNow: () => void,
+	) {
+		super(app);
+	}
+	onOpen() {
+		this.modalEl.addClass('ambraia-log-modal');
+		this.titleEl.setText(this.paths.length === 1 ? tx('1 modifica in coda') : tx('{0} modifiche in coda', this.paths.length));
+		const el = this.contentEl;
+		el.createEl('p', { cls: 'setting-item-description', text: this.label });
+		if (!this.paths.length) {
+			el.createDiv({ cls: 'ambraia-log-empty', text: tx('Nessun file in attesa.') });
+		} else {
+			const ul = el.createEl('ul', { cls: 'ambraia-list-scroll' });
+			for (const p of this.paths.slice(0, 200)) ul.createEl('li', { text: p });
+			if (this.paths.length > 200) ul.createEl('li', { text: tx('… e altri {0}', this.paths.length - 200) });
+		}
+		const row = el.createDiv({ cls: 'modal-button-container' });
+		row.createEl('button', { text: tx('Chiudi') }).onclick = () => this.close();
+		row.createEl('button', { text: tx('Sincronizza ora'), cls: 'mod-cta' }).onclick = () => {
+			this.close();
+			this.onSyncNow();
+		};
+	}
+	onClose() {
+		this.contentEl.empty();
+	}
 }
 
 export class LogModal extends Modal {
@@ -162,8 +198,9 @@ export class LogModal extends Modal {
 
 		const row = el.createDiv({ cls: 'modal-button-container' });
 		row.createEl('button', { text: tx('Copia registro') }).onclick = async () => {
-			await navigator.clipboard.writeText(this.mgr.log.map((l) => `${new Date(l.time).toISOString()} [${l.level}] ${l.msg}`).join('\n'));
-			new Notice(tx('Registro copiato'));
+			const text = this.mgr.log.map((l) => `${new Date(l.time).toISOString()} [${l.level}] ${l.msg}`).join('\n');
+			const ok = await copyTextSafe(text);
+			new Notice(ok ? tx('Registro copiato') : tx('Copia non riuscita'));
 		};
 		row.createEl('button', { text: tx('Chiudi'), cls: 'mod-cta' }).onclick = () => this.close();
 	}
@@ -236,6 +273,7 @@ export class UnlockModal extends Modal {
  * Asks ONLY for the user's Master Key (or 8-digit PIN when no service is protected).
  */
 export class PairRedeemModal extends Modal {
+	private closed = false;
 	private session: PairRedeemSession | null = null;
 
 	constructor(
@@ -306,8 +344,10 @@ export class PairRedeemModal extends Modal {
 		const status = el.createDiv({ cls: 'ambraia-setup-status', text: tx('Recupero la configurazione cifrata dal dispositivo principale…') });
 		try {
 			const { requiresPin } = await this.session.fetchGrant();
+			if (this.closed) return;
 			this.renderSecretPrompt(requiresPin);
 		} catch (e) {
+			if (this.closed) return;
 			const msg = (e as Error)?.message ?? String(e);
 			status.setText(
 				msg === 'grant-timeout'
@@ -388,6 +428,7 @@ export class PairRedeemModal extends Modal {
 	}
 
 	onClose() {
+		this.closed = true;
 		this.session?.wipe();
 		this.session = null;
 		this.contentEl.empty();
@@ -427,8 +468,12 @@ export class CloudFolderPickerModal extends Modal {
 	private async selectFolder(folder: string) {
 		const clean = cleanPath(folder);
 		if (!clean) return;
-		this.close();
-		await this.onPick(clean);
+		try {
+			await this.onPick(clean);
+			this.close();
+		} catch (e) {
+			new Notice(tx('Errore: {0}', (e as Error)?.message ?? String(e)));
+		}
 	}
 
 	private async render() {

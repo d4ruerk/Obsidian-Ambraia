@@ -2,7 +2,8 @@ import { App, Menu, Notice, PluginSettingTab, setIcon, Setting } from 'obsidian'
 import { formatBytes } from './sync/health';
 import type AmbraiaPlugin from './main';
 import { LogModal, SyncManager } from './sync/manager';
-import { CloudFolderPickerModal, NoteSyncPickerModal } from './sync/modals';
+import { CloudFolderPickerModal, NoteSyncPickerModal, PendingPathsModal } from './sync/modals';
+import { ImageOptimizeModal } from './media/imageOptimizer';
 import { EncryptionModal, KEYMODE_HELP, newKeyFields, PairModal, SetupMode, SetupModal } from './sync/setupModal';
 import { MIN_STRENGTH, strength, WrongKeyError } from './sync/crypto';
 import { DeviceEntry, deviceId, deviceName, NotAllowedError, setDeviceName } from './sync/devices';
@@ -365,10 +366,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		if (!this.bodyEl) return this.render();
 		this.renderSection();
 		if (changed) this.containerEl.scrollTop = 0;
-		const activeTab = this.tabsEl?.querySelector<HTMLElement>(`#ambraia-tab-${id}`);
-		if (activeTab && typeof activeTab.scrollIntoView === 'function') {
-			activeTab.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-		}
+		// Scroll positioning is handled cleanly by placeGlider() without competing scrollIntoView (#21)
 	}
 
 	get currentSection(): SectionId {
@@ -455,7 +453,9 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 
 		renderShareSettings(el, this.plugin, this.redraw);
 
-		new Setting(el)
+		const resetCard = group(el);
+		resetCard.addClass('ambraia-set-reset');
+		new Setting(resetCard)
 			.setName(tx('Ripristina le impostazioni predefinite'))
 			.setDesc(tx('Riporta ogni opzione al valore iniziale. Servizi cloud, preferiti, icone e viste salvate restano come sono.'))
 			.addButton((b) =>
@@ -465,8 +465,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 					setLanguage(this.s.language || 'auto');
 					this.render();
 				}),
-			)
-			.settingEl.addClass('ambraia-set-reset');
+			);
 	}
 
 	/** Shortcut buttons of the left ribbon (also added with a right-click on the ribbon). */
@@ -603,7 +602,27 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		this.toggle(g, tx('Icone nei link'), tx('I link alle pagine mostrano la loro icona. Clic sull’icona per toglierla da un singolo link.'), 'linkIcons');
 		const sc = this.toggle(g, tx('Scorciatoie da tastiera'), tx('Ctrl/Cmd + U sottolinea, Ctrl/Cmd + Shift + K collega una pagina, Ctrl/Cmd + Shift + numero cambia il tipo di blocco.'), 'shortcuts');
 		sc.addExtraButton((b) => b.setIcon('keyboard').setTooltip(tx('Mostra le scorciatoie')).onClick(() => new ShortcutsModal(this.plugin).open()));
+		this.toggle(g, tx('Lista attività numerata'), tx('Rende interattive e numerabili le liste attività come [1], [ ] 1 o 1 [ ].'), 'numberedTasks');
 		this.toggle(g, tx('Ottimizza le immagini'), tx('Le immagini grandi aggiunte con Ambraia vengono ridotte e salvate in WebP: occupano molto meno spazio.'), 'optimizeImages');
+		const imgDet = g.createEl('details', { cls: 'ambraia-details' });
+		imgDet.createEl('summary', { text: tx('Immagini') });
+		new Setting(imgDet)
+			.setName(tx('Formato immagini'))
+			.setDesc(tx('Formato di destinazione per l’ottimizzazione delle immagini del vault.'))
+			.addDropdown((d) => {
+				d.addOption('webp', 'WebP');
+				d.addOption('avif', 'AVIF');
+				d.addOption('jpeg', 'JPEG');
+				d.addOption('original', tx('Originale'));
+				d.setValue(this.plugin.settings.imageFormat || 'webp').onChange(async (v) => {
+					this.plugin.settings.imageFormat = v as typeof this.plugin.settings.imageFormat;
+					await this.plugin.saveSettings();
+				});
+			});
+		const optRow = this.toggle(imgDet, tx('Ottimizza automaticamente le nuove immagini'), tx('Converte le nuove immagini appena create nel vault (ignora quelle scaricate dalla sincronizzazione).'), 'autoOptimizeImages');
+		optRow.addExtraButton((b) =>
+			b.setIcon('wand-2').setTooltip(tx('Ottimizza immagini esistenti…')).onClick(() => new ImageOptimizeModal(this.plugin).open()),
+		);
 	}
 
 	// ------------------------------------------------------------------ Sync
@@ -705,7 +724,27 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 		el.empty();
 		el.dataset.status = sync.status;
 		el.createSpan({ cls: 'ambraia-settings-dot' });
-		el.createSpan({ text: sync.connected ? (sync.managers.length > 1 ? tx('{0} servizi collegati', sync.managers.filter((m) => m.connected).length) : tip) : tx('Non collegato') });
+		const pending = sync.connected ? sync.managers.reduce((n, m) => n + m.pendingCount, 0) : 0;
+		const statusLabel = el.createSpan({
+			cls: pending > 0 ? 'ambraia-settings-status-link' : '',
+			text: sync.connected ? (sync.managers.length > 1 ? tx('{0} servizi collegati', sync.managers.filter((m) => m.connected).length) : tip) : tx('Non collegato'),
+		});
+		if (pending > 0) {
+			statusLabel.setAttr('role', 'button');
+			statusLabel.setAttr('tabindex', '0');
+			const openPending = () => {
+				const allPaths = [...new Set(sync.managers.flatMap((m) => m.getPendingPaths()))].sort();
+				const names = sync.managers.filter((m) => m.connected).map((m) => m.label).join(', ');
+				new PendingPathsModal(this.app, names, allPaths, () => void sync.syncNow()).open();
+			};
+			statusLabel.onclick = openPending;
+			statusLabel.onkeydown = (ev) => {
+				if (ev.key === 'Enter' || ev.key === ' ') {
+					ev.preventDefault();
+					openPending();
+				}
+			};
+		}
 		for (const [m, dot] of this.targetDots) {
 			dot.dataset.status = m.status;
 			dot.setAttr('aria-label', m.statusText().tip);
@@ -792,7 +831,7 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 			);
 		} else if (m.status === 'locked') {
 			alert('lock', tx('Dati protetti: inserisci la chiave principale per sbloccarli su questo dispositivo.'), tx('Sblocca'), () => m.openUnlock());
-		} else if (m.problem?.kind === 'root' || (m.status === 'error' && m.statusDetail && (m.statusDetail.includes('eliminata') || m.statusDetail.includes('spostata')))) {
+		} else if (m.problem?.kind === 'root' || m.statusCode === 'folder_missing') {
 			alert('folder-sync', tx('La cartella nel cloud è stata rimossa o spostata: puoi ricrearla ora.'), tx('Ricrea e sincronizza'), () => {
 				void (async () => {
 					if (t.protected) {
@@ -893,33 +932,42 @@ export class AmbraiaSettingTab extends PluginSettingTab {
 				toggleBtnEl.btn?.setText(tx('Attiva Protezione Completa'));
 			};
 			const startBtn = actRow.createEl('button', { text: tx('Avvia attivazione in background'), cls: 'mod-cta', attr: { type: 'button' } });
+			let busy = false;
 			startBtn.onclick = async () => {
-				if (shared && peers.length) {
-					if (!pw) {
-						statusInline.setText(tx('Inserisci la chiave principale condivisa.'));
-						return;
-					}
-					statusInline.setText(tx('Verifico la chiave condivisa…'));
-					try {
-						const ok = await sync.verifyShared(pw, m);
-						if (!ok) {
-							statusInline.setText(tx('La chiave non coincide con quella condivisa dagli altri servizi.'));
+				if (busy) return;
+				busy = true;
+				startBtn.disabled = true;
+				try {
+					if (shared && peers.length) {
+						if (!pw) {
+							statusInline.setText(tx('Inserisci la chiave principale condivisa.'));
 							return;
 						}
-					} catch (e) {
-						statusInline.setText(e instanceof WrongKeyError ? tx('La chiave non coincide con quella condivisa dagli altri servizi.') : tx('Errore: {0}', (e as Error).message));
+						statusInline.setText(tx('Verifico la chiave condivisa…'));
+						try {
+							const ok = await sync.verifyShared(pw, m);
+							if (!ok) {
+								statusInline.setText(tx('La chiave non coincide con quella condivisa dagli altri servizi.'));
+								return;
+							}
+						} catch (e) {
+							statusInline.setText(e instanceof WrongKeyError ? tx('La chiave non coincide con quella condivisa dagli altri servizi.') : tx('Errore: {0}', (e as Error).message));
+							return;
+						}
+					} else if (strength(pw) < MIN_STRENGTH) {
+						statusInline.setText(tx('Chiave troppo debole: usa almeno 12 caratteri misti o premi il dado per generarne una.'));
 						return;
 					}
-				} else if (strength(pw) < MIN_STRENGTH) {
-					statusInline.setText(tx('Chiave troppo debole: usa almeno 12 caratteri misti o premi il dado per generarne una.'));
-					return;
+					t.remember = true;
+					t.sharedKey = shared || !peers.length;
+					await this.save();
+					void m.startProtectedUpgradeInBackground(pw).catch(() => undefined);
+					pw = '';
+					this.redraw();
+				} finally {
+					busy = false;
+					if (startBtn.isConnected) startBtn.disabled = false;
 				}
-				t.remember = true;
-				t.sharedKey = shared || !peers.length;
-				await this.save();
-				void m.startProtectedUpgradeInBackground(pw).catch(() => undefined);
-				pw = '';
-				this.redraw();
 			};
 		} else {
 			const shut = m.status === 'locked';
@@ -1432,22 +1480,38 @@ export function renderAiSettings(el: HTMLElement, plugin: AmbraiaPlugin, redraw:
 		const row = new Setting(parent).setName(p.name).setDesc(p.local ? tx('Server locale') : p.needsKey ? tx('Chiave API e indirizzo (facoltativo)') : tx('Indirizzo del server'));
 		if (p.needsKey || p.id === 'custom')
 			row.addText((t) => {
+				const has = !!ai.getKey(p.id);
 				t.inputEl.type = 'password';
 				t.inputEl.autocomplete = 'off';
-				t.setPlaceholder(p.needsKey ? tx('Chiave API') : tx('Chiave (facoltativa)'))
-					.setValue(ai.getKey(p.id))
-					.onChange(async (v) => {
-						await ai.setKey(p.id, v.trim());
-					});
+				// Never render existing secret keys in plaintext DOM value; save on commit (#165)
+				t.setPlaceholder(has ? '•••••••• (' + tx('Chiave API') + ')' : (p.needsKey ? tx('Chiave API') : tx('Chiave (facoltativa)')));
+				t.inputEl.addEventListener('change', async () => {
+					const val = t.inputEl.value.trim();
+					if (!val) return;
+					await ai.setKey(p.id, val);
+					t.inputEl.value = '';
+					t.setPlaceholder('•••••••• (' + tx('Chiave API') + ')');
+				});
 			});
 		row.addText((t) =>
 			t
 				.setPlaceholder(p.baseUrl || 'http://localhost:8080/v1')
 				.setValue(s.aiProviderUrls[p.id] ?? '')
 				.onChange(async (v) => {
-					if (v.trim()) s.aiProviderUrls[p.id] = v.trim();
-					else delete s.aiProviderUrls[p.id];
-					await save();
+					const raw = v.trim();
+					if (!raw) {
+						delete s.aiProviderUrls[p.id];
+						await save();
+						return;
+					}
+					try {
+						const u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+						if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
+						s.aiProviderUrls[p.id] = u.href.replace(/\/+$/, '');
+						await save();
+					} catch {
+						/* ignore incomplete URL while typing */
+					}
 				}),
 		);
 	};
@@ -1484,8 +1548,9 @@ export function renderAiSettings(el: HTMLElement, plugin: AmbraiaPlugin, redraw:
 			t.inputEl.type = 'number';
 			t.setValue(String(s.aiContextChars)).onChange(async (v) => {
 				const n = Math.floor(Number(v));
-				if (!Number.isFinite(n) || n < 1000) return;
-				s.aiContextChars = n;
+				if (!Number.isFinite(n)) return;
+				const clamped = Math.max(1000, Math.min(500_000, n));
+				s.aiContextChars = clamped;
 				await save();
 			});
 		});

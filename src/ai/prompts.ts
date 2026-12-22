@@ -80,7 +80,7 @@ export async function loadCustomPrompts(app: App, folder: string): Promise<AiAct
 					replace: fm['sostituisci'] === true || fm['replace'] === true,
 					prompt: body,
 					path: c.path,
-					model: typeof fm['modello'] === 'string' ? fm['modello'] : undefined,
+					model: typeof (fm['model'] ?? fm['modello']) === 'string' ? String(fm['model'] ?? fm['modello']) : undefined,
 				});
 			}
 		}
@@ -97,7 +97,14 @@ export async function loadCustomPrompts(app: App, folder: string): Promise<AiAct
  *  {#tag} → contents of notes with that tag
  *  {data} → today's date
  */
-export async function expandTemplate(app: App, tpl: string, selection: string, active: TFile | null): Promise<string> {
+export async function expandTemplate(app: App, tpl: string, selection: string, active: TFile | null, exclude: string[] = []): Promise<string> {
+	const excluded = (p: string) =>
+		p.startsWith('.obsidian/') ||
+		exclude.some((e) => {
+			const x = e.replace(/^\/+|\/+$/g, '').toLowerCase();
+			const pl = p.toLowerCase();
+			return !!x && (pl === x || pl.startsWith(x + '/'));
+		});
 	const activeText = active ? await app.vault.cachedRead(active) : '';
 	const sel = selection.trim() ? selection : activeText;
 	let usedSel = false;
@@ -121,12 +128,13 @@ export async function expandTemplate(app: App, tpl: string, selection: string, a
 		else if (k.startsWith('[[')) {
 			const name = k.slice(2, -2).split('|')[0];
 			const f = app.metadataCache.getFirstLinkpathDest(name, active?.path ?? '');
-			parts.push(f ? tx('<nota titolo="{0}">\n{1}\n</nota>', f.basename, await app.vault.cachedRead(f)) : tx('(nota “{0}” non trovata)', name));
+			parts.push(f && !excluded(f.path) ? tx('<nota titolo="{0}">\n{1}\n</nota>', f.basename, await app.vault.cachedRead(f)) : tx('(nota “{0}” non trovata)', name));
 		} else if (k.startsWith('#')) {
 			const tag = k.toLowerCase();
 			const files = app.vault
 				.getMarkdownFiles()
 				.filter((f) => {
+					if (excluded(f.path)) return false;
 					const c = app.metadataCache.getFileCache(f);
 					return !!c && (getAllTags(c) ?? []).some((t) => t.toLowerCase() === tag || t.toLowerCase().startsWith(tag + '/'));
 				})

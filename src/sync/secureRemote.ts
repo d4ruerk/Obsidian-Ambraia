@@ -1,4 +1,5 @@
 import type { ChangeFeed, RemoteAPI, RemoteFile } from './types';
+import { IntegrityError } from './engine';
 import {
 	BlobMetaV2,
 	decryptBlobV2,
@@ -152,7 +153,7 @@ export class VfsRemoteStorage {
 		readonly dek: Uint8Array,
 		readonly keyfile: KeyfileV2,
 		readonly protectedLocked: boolean,
-		readonly keyRev?: string,
+		public keyRev?: string,
 	) {}
 
 	get vaultId(): string {
@@ -193,9 +194,15 @@ export class VfsRemoteStorage {
 		}
 		if (this.keyRev && f.rev && f.rev !== this.keyRev) {
 			const parsed = parseKeyfileV2(await this.inner.download(f.id));
-			if (parsed.vaultId !== this.vaultId || parsed.kid !== this.keyfile.kid) {
+			if (
+				parsed.vaultId !== this.vaultId ||
+				parsed.kid !== this.keyfile.kid ||
+				parsed.commit !== this.keyfile.commit ||
+				parsed.wrapCt !== this.keyfile.wrapCt
+			) {
 				throw new EncryptionStateError('keyfile-changed');
 			}
+			this.keyRev = f.rev;
 		}
 		return f;
 	}
@@ -212,19 +219,23 @@ export class VfsRemoteStorage {
 		const bucketFolders = new Map<string, RemoteFile>();
 		let metaFolder: RemoteFile | null = null;
 
+		const bucketIdToName = new Map<string, string>();
 		for (const f of all) {
 			if (!f.isFolder || f.parentId !== rootId) continue;
 			if (f.name === metaName) {
-				metaFolder = f;
-				this.metaDirCache = f;
+				if (!metaFolder) {
+					metaFolder = f;
+					this.metaDirCache = f;
+				}
 			} else if (buckets.has(f.name)) {
-				bucketFolders.set(f.name, f);
-				this.bucketCache.set(f.name, f);
+				// Map all duplicate bucket folder ids so blobs in any duplicate remain visible (#72)
+				bucketIdToName.set(f.id, f.name);
+				if (!bucketFolders.has(f.name)) {
+					bucketFolders.set(f.name, f);
+					this.bucketCache.set(f.name, f);
+				}
 			}
 		}
-
-		const bucketIdToName = new Map<string, string>();
-		for (const [name, f] of bucketFolders) bucketIdToName.set(f.id, name);
 
 		const snapshots: RemoteFile[] = [];
 		const deltas: RemoteFile[] = [];
@@ -286,17 +297,19 @@ export class VfsRemoteStorage {
 	async ensureMetaDir(): Promise<RemoteFile> {
 		if (this.metaDirCache) return this.metaDirCache;
 		if (!this.metaDirInFlight) {
-			this.metaDirInFlight = this.ensureSubdir(await this.metaDirName()).then(
-				(f) => {
-					this.metaDirCache = f;
-					this.metaDirInFlight = null;
-					return f;
-				},
-				(e) => {
-					this.metaDirInFlight = null;
-					throw e;
-				},
-			);
+			this.metaDirInFlight = this.metaDirName()
+				.then((name) => this.ensureSubdir(name))
+				.then(
+					(f) => {
+						this.metaDirCache = f;
+						this.metaDirInFlight = null;
+						return f;
+					},
+					(e) => {
+						this.metaDirInFlight = null;
+						throw e;
+					},
+				);
 		}
 		return this.metaDirInFlight;
 	}
@@ -363,14 +376,22 @@ export class VfsRemoteStorage {
 
 	async reconstructFromBlobs(blobs: Map<string, RemoteBlobRef>): Promise<Record<string, VfsNode>> {
 		const parsed: Array<{ objectId: string; bucket: string; meta: BlobMetaV2; size?: number }> = [];
-		for (const ref of blobs.values()) {
-			try {
-				const d = await this.downloadBlob(ref.bucket, ref.objectId, ref.file);
-				parsed.push({ objectId: d.objectId, bucket: ref.bucket, meta: d.meta, size: ref.file.size });
-			} catch {
-				/* skip unreadable/corrupted individual blob during recovery */
+		const list = [...blobs.values()];
+		let idx = 0;
+		const worker = async () => {
+			while (idx < list.length) {
+				const ref = list[idx++];
+				try {
+					const d = await this.downloadBlob(ref.bucket, ref.objectId, ref.file);
+					parsed.push({ objectId: d.objectId, bucket: ref.bucket, meta: d.meta, size: ref.file.size });
+				} catch (e) {
+					// Skip only integrity errors; propagate network/auth errors (#73)
+					if (!(e instanceof IntegrityError)) throw e;
+				}
 			}
-		}
+		};
+		const conc = Math.min(4, list.length || 1);
+		await Promise.all(Array.from({ length: conc }, () => worker()));
 		return reconstructVfsFromBlobs(parsed);
 	}
 }

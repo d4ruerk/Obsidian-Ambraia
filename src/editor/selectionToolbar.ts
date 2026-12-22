@@ -4,7 +4,7 @@ import { EditorView, ViewPlugin, ViewUpdate } from '@codemirror/view';
 import { editorInfoField, MarkdownView, Notice } from 'obsidian';
 import type AmbraiaPlugin from '../main';
 import { BarItem, buildColorPanel, FloatingBar } from '../ui/floatingBar';
-import { availablePath, openExternal, prompt, sanitizeFileName } from '../ui/util';
+import { availablePath, copyToClipboard, openExternal, prompt, sanitizeFileName } from '../ui/util';
 import { Change, isWrapped, MDLINK_RE, selectionKind, setColor, stripFormatting, toggleInline, toggleTodos, transformLines, WIKILINK_RE } from './textOps';
 import { PagePicker } from './mentions';
 import { imageItemsForRange } from './imageTools';
@@ -321,7 +321,7 @@ export class ReadingSelectionBar {
 		const ai = this.plugin.settings.aiEnabled && this.plugin.ai.ready;
 		this.bar.show(
 			[
-				{ icon: 'copy', text: tx('Copia'), label: tx('Copia'), onClick: () => navigator.clipboard.writeText(text).then(() => new Notice(tx('Copiato'))) },
+				{ icon: 'copy', text: tx('Copia'), label: tx('Copia'), onClick: () => void copyToClipboard(text).then((ok) => new Notice(ok ? tx('Copiato') : tx('Impossibile copiare.'))) },
 				{ icon: 'highlighter', text: tx('Evidenzia'), label: tx('Evidenzia nella nota'), onClick: highlight },
 				{
 					icon: 'pencil',

@@ -13,7 +13,7 @@ export async function createPkce(): Promise<{ verifier: string; challenge: strin
 	return { verifier, challenge: b64url(new Uint8Array(digest)), state: b64url(crypto.getRandomValues(new Uint8Array(16))) };
 }
 
-/** Extracts `code` from a pasted redirect URL (or accepts a bare code). Rejects a foreign `state`. */
+/** Extracts `code` from a pasted redirect URL (or accepts a bare code). Requires matching `state` when expected. */
 export function parseRedirect(input: string, expectedState?: string): string | null {
 	const t = input.trim();
 	if (!t) return null;
@@ -22,7 +22,7 @@ export function parseRedirect(input: string, expectedState?: string): string | n
 		const u = new URL(t.includes('://') ? t : 'http://x/?' + t.replace(/^\?/, ''));
 		const code = u.searchParams.get('code');
 		const state = u.searchParams.get('state');
-		if (expectedState && state !== null && state !== expectedState) return null;
+		if (expectedState && state !== expectedState) return null;
 		return code;
 	} catch {
 		return null;
@@ -39,6 +39,7 @@ export class TokenManager {
 	private token: string | null = null;
 	private expiresAt = 0;
 	private inflight: Promise<string> | null = null;
+	private inflightForced = false;
 
 	constructor(private refreshFn: () => Promise<TokenResult>) {}
 
@@ -49,15 +50,24 @@ export class TokenManager {
 
 	async get(force = false): Promise<string> {
 		if (!force && this.token && Date.now() < this.expiresAt - 60_000) return this.token;
-		if (!this.inflight) {
-			this.inflight = this.refreshFn()
-				.then((r) => {
-					this.token = r.access;
-					this.expiresAt = Date.now() + (r.expiresIn || 3600) * 1000;
-					return r.access;
-				})
-				.finally(() => (this.inflight = null));
+		if (this.inflight) {
+			if (force && !this.inflightForced) {
+				await this.inflight.catch(() => undefined);
+				return this.get(true);
+			}
+			return this.inflight;
 		}
+		this.inflightForced = force;
+		this.inflight = this.refreshFn()
+			.then((r) => {
+				this.token = r.access;
+				this.expiresAt = Date.now() + (r.expiresIn || 3600) * 1000;
+				return r.access;
+			})
+			.finally(() => {
+				this.inflight = null;
+				this.inflightForced = false;
+			});
 		return this.inflight;
 	}
 }
@@ -105,31 +115,58 @@ export interface Loopback {
 }
 
 /** Desktop only: one-shot HTTP server on 127.0.0.1 that receives the OAuth redirect. */
-export function startLoopback(page: (ok: boolean) => string): Loopback {
+export function startLoopback(page: (ok: boolean) => string, expectedState?: string): Loopback {
 	const http = (window as unknown as { require: (m: string) => typeof import('http') }).require('http');
 	let resolveFn!: (v: { code: string; state: string }) => void;
 	let rejectFn!: (e: Error) => void;
+	let settled = false;
 	const wait = new Promise<{ code: string; state: string }>((res, rej) => {
 		resolveFn = res;
 		rejectFn = rej;
 	});
+	const settleOk = (v: { code: string; state: string }) => {
+		if (settled) return;
+		settled = true;
+		resolveFn(v);
+	};
+	const settleErr = (e: Error) => {
+		if (settled) return;
+		settled = true;
+		rejectFn(e);
+	};
 	const handler = (req: import('http').IncomingMessage, res: import('http').ServerResponse) => {
 		const url = new URL(req.url ?? '/', 'http://127.0.0.1');
 		const code = url.searchParams.get('code');
 		const error = url.searchParams.get('error');
+		const state = url.searchParams.get('state') ?? '';
 		if (!code && !error) {
 			res.writeHead(404);
 			res.end();
 			return;
 		}
+		// Ignore forged/mismatched state without consuming the loopback listener (M7)
+		if (expectedState && state !== expectedState) {
+			res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+			res.end('Invalid state');
+			return;
+		}
 		res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'" });
 		res.end(page(!!code));
-		if (code) resolveFn({ code, state: url.searchParams.get('state') ?? '' });
-		else rejectFn(new Error(String(error).slice(0, 100)));
+		if (code) settleOk({ code, state });
+		else settleErr(new Error(String(error).slice(0, 100)));
 	};
 	const server = http.createServer(handler);
+	server.on('error', (err: Error) => settleErr(err));
 	// "localhost" may resolve to IPv6: listen on ::1 too (loopback only, never on the network)
 	let v6: import('http').Server | null = null;
+	const closeServers = () => {
+		try {
+			server.close();
+			v6?.close();
+		} catch {
+			/* ignore */
+		}
+	};
 	server.once('listening', () => {
 		try {
 			const a = server.address();
@@ -143,7 +180,10 @@ export function startLoopback(page: (ok: boolean) => string): Loopback {
 		}
 	});
 	server.listen(0, '127.0.0.1');
-	const timer = window.setTimeout(() => rejectFn(new Error('timeout')), 5 * 60_000);
+	const timer = window.setTimeout(() => {
+		closeServers();
+		settleErr(new Error('timeout'));
+	}, 5 * 60_000);
 	return {
 		get port() {
 			const a = server.address();
@@ -152,12 +192,7 @@ export function startLoopback(page: (ok: boolean) => string): Loopback {
 		wait,
 		close: () => {
 			window.clearTimeout(timer);
-			try {
-				server.close();
-				v6?.close();
-			} catch {
-				/* ignore */
-			}
+			closeServers();
 		},
 	};
 }

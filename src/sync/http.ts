@@ -92,6 +92,7 @@ export async function apiRequest(
 	let attempt = 0;
 	let netFails = 0;
 	let forced = false;
+	const isIdempotent = /^(GET|HEAD|OPTIONS|PUT|DELETE)$/i.test(req.method);
 	for (;;) {
 		const headers = { ...(req.headers ?? {}) };
 		if (getToken) headers.Authorization = `Bearer ${await getToken(forced)}`;
@@ -99,8 +100,12 @@ export async function apiRequest(
 		try {
 			res = await withTimeout(http({ ...req, headers }), timeoutMs, o.label);
 		} catch (e) {
-			if (netFails++ < 1) {
-				await sleep(800);
+			const isTimeout = e instanceof NetworkError && /timeout/i.test(e.message);
+			// Do not blindly retry non-idempotent POST after timeout to avoid duplicates (#17)
+			if ((!isTimeout || isIdempotent) && netFails < (isIdempotent ? 3 : 1)) {
+				const wait = Math.min(8000, 600 * 2 ** netFails) + Math.random() * 250;
+				netFails++;
+				await sleep(wait);
 				continue;
 			}
 			if (e instanceof NetworkError) throw e;
@@ -131,7 +136,13 @@ export async function apiRequest(
 		if (kind === 'quota') throw new QuotaError(describe());
 		if (kind === 'limit') throw new LimitError(describe(), 3600_000);
 		const limited = res.status === 429 || res.status >= 500 || !!o.isRateLimited?.(res);
-		const ra = Number(header(res, 'retry-after'));
+		const raRaw = header(res, 'retry-after');
+		let ra = Number(raRaw);
+		if (raRaw && Number.isNaN(ra)) {
+			const ts = Date.parse(raRaw);
+			ra = Number.isFinite(ts) ? Math.max(0, Math.ceil((ts - Date.now()) / 1000)) : 0;
+		}
+		if (!Number.isFinite(ra) || ra < 0) ra = 0;
 		// a long Retry-After: give up now and let the manager wait, instead of blocking the cycle
 		if (limited && ra >= 120) throw new LimitError(describe(), Math.min(6 * 3600_000, ra * 1000));
 		if (limited && attempt < retries) {

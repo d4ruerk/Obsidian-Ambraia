@@ -32,7 +32,7 @@ export function renderInline(doc: Doc, parent: HTMLElement, text: string, depth 
 		parent.appendChild(doc.createTextNode(text));
 		return;
 	}
-	const re = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|==([\s\S]+?)==|\*([^*\s][^*]*?)\*|(?<![\w])_([^_\s][^_]*?)_(?![\w])|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|\\([\\`*_{}[\]()#+\-.!~=|>])/g;
+	const re = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|==([\s\S]+?)==|\*([^*\s][^*]*?)\*|(^|[^A-Za-z0-9_])_([^_\s][^_]*?)_(?![A-Za-z0-9_])|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|\\([\\`*_{}[\]()#+\-.!~=|>])/g;
 	let last = 0;
 	let m: RegExpExecArray | null;
 	while ((m = re.exec(text))) {
@@ -48,9 +48,12 @@ export function renderInline(doc: Doc, parent: HTMLElement, text: string, depth 
 		} else if (m[7] !== undefined || m[8] !== undefined) renderInline(doc, parent.appendChild(el(doc, 'strong')), m[7] ?? m[8], depth + 1);
 		else if (m[9] !== undefined) renderInline(doc, parent.appendChild(el(doc, 'del')), m[9], depth + 1);
 		else if (m[10] !== undefined) renderInline(doc, parent.appendChild(el(doc, 'mark')), m[10], depth + 1);
-		else if (m[11] !== undefined || m[12] !== undefined) renderInline(doc, parent.appendChild(el(doc, 'em')), m[11] ?? m[12], depth + 1);
-		else if (m[13] !== undefined) parent.appendChild(link(doc, m[13], m[13]));
-		else if (m[14] !== undefined) parent.appendChild(doc.createTextNode(m[14]));
+		else if (m[11] !== undefined) renderInline(doc, parent.appendChild(el(doc, 'em')), m[11], depth + 1);
+		else if (m[13] !== undefined) {
+			if (m[12]) parent.appendChild(doc.createTextNode(m[12]));
+			renderInline(doc, parent.appendChild(el(doc, 'em')), m[13], depth + 1);
+		} else if (m[14] !== undefined) parent.appendChild(link(doc, m[14], m[14]));
+		else if (m[15] !== undefined) parent.appendChild(doc.createTextNode(m[15]));
 	}
 	if (last < text.length) parent.appendChild(doc.createTextNode(text.slice(last)));
 }
@@ -140,7 +143,22 @@ function renderBlocks(doc: Doc, root: HTMLElement, lines: string[], depth: numbe
 		}
 		if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1])) {
 			flush();
-			const cells = (l: string) => l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
+			const cells = (l: string) => {
+				const inner = l.trim().replace(/^\||\|$/g, '');
+				const out: string[] = [];
+				let cur = '';
+				for (let ci = 0; ci < inner.length; ci++) {
+					if (inner[ci] === '\\' && inner[ci + 1] === '|') {
+						cur += '|';
+						ci++;
+					} else if (inner[ci] === '|') {
+						out.push(cur.trim());
+						cur = '';
+					} else cur += inner[ci];
+				}
+				out.push(cur.trim());
+				return out;
+			};
 			const wrap = el(doc, 'div', 'table-wrap');
 			const table = el(doc, 'table');
 			const tr = el(doc, 'tr');

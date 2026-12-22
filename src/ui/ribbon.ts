@@ -28,6 +28,8 @@ export class RibbonTools {
 	}
 
 	unload() {
+		if (this.pendingTimer) window.clearTimeout(this.pendingTimer);
+		this.pendingTimer = null;
 		this.restore?.();
 		this.restore = null;
 		for (const el of this.els.values()) this.drop(el);
@@ -102,6 +104,8 @@ export class RibbonTools {
 		else app.workspace.leftRibbon?.containerEl?.show();
 	}
 
+	private pendingTimer: number | null = null;
+
 	private onContextMenu(e: MouseEvent) {
 		if (Platform.isMobile) return;
 		const t = e.target as HTMLElement | null;
@@ -112,8 +116,10 @@ export class RibbonTools {
 		const kind = this.pending;
 		const x = e.clientX;
 		const y = e.clientY;
+		if (this.pendingTimer) window.clearTimeout(this.pendingTimer);
 		// Obsidian opens its own menu in its handler; if it does not, ours is shown alone
-		window.setTimeout(() => {
+		this.pendingTimer = window.setTimeout(() => {
+			this.pendingTimer = null;
 			if (this.pending !== kind) return;
 			this.pending = null;
 			const m = new Menu();

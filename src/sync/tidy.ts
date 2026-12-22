@@ -19,9 +19,10 @@ export interface TidyResult {
 }
 
 /**
- * Folds old "(conflict …)" copies into one version: among the original and its copies the most
- * recently modified one prevails and takes the original name; the others are removed.
- * `only` limits the work to these paths (copies or originals); null scans the whole vault.
+ * Folds "(conflict …)" copies back into a single file: the most recently modified copy
+ * (original included) becomes the content at the original path and the other copies go
+ * to the trash. `only` limits the work to these paths (copies or originals); null scans
+ * the whole vault.
  */
 export async function tidyConflictCopies(local: LocalFS, only: string[] | null = null): Promise<TidyResult> {
 	const out: TidyResult = { removed: [], updated: [] };
@@ -47,7 +48,6 @@ export async function tidyConflictCopies(local: LocalFS, only: string[] | null =
 				if (s && !s.isFolder) cand.push({ path: c, mtime: s.mtime });
 			}
 			if (!cand.some((c) => c.path !== orig)) continue;
-			// newest prevails; on equal times the original keeps its place
 			cand.sort((a, b) => b.mtime - a.mtime || (a.path === orig ? -1 : b.path === orig ? 1 : 0));
 			const win = cand[0].path;
 			if (win !== orig) {
@@ -60,7 +60,7 @@ export async function tidyConflictCopies(local: LocalFS, only: string[] | null =
 				}
 			}
 			for (const c of cand) {
-				if (c.path === orig || (c.path === win && !o)) continue;
+				if (c.path === orig || (!o && c.path === win)) continue;
 				await local.remove(c.path);
 				out.removed.push(c.path);
 			}

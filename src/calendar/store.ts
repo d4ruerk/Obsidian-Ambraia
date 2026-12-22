@@ -15,6 +15,7 @@ export interface CalendarItem {
 	startTime?: string; // HH:mm
 	endTime?: string; // HH:mm
 	recurrence?: RecurrenceType; // 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly'
+	until?: string; // YYYY-MM-DD optional recurrence stop date (#148)
 	completed?: boolean;
 	completedDate?: string;
 	notes?: string[]; // linked vault file paths
@@ -58,11 +59,19 @@ export class CalendarStore {
 				const raw = await this.app.vault.adapter.read(path);
 				const data = JSON.parse(raw) as Partial<CalendarStoreData>;
 				if (Array.isArray(data?.items)) {
-					this.items = data.items;
+					this.items = data.items.filter(
+						(x): x is CalendarItem =>
+							!!x &&
+							typeof x === 'object' &&
+							typeof x.id === 'string' &&
+							typeof x.title === 'string' &&
+							typeof x.date === 'string' &&
+							(x.kind === 'event' || x.kind === 'reminder'),
+					);
 				}
 			}
-		} catch {
-			this.items = [];
+		} catch (e) {
+			console.error('Failed to load calendar.json (preserving in-memory items):', e);
 		}
 		this.loaded = true;
 		this.notify();
@@ -80,7 +89,15 @@ export class CalendarStore {
 					version: 1,
 					items: this.items,
 				};
-				await this.app.vault.adapter.write(path, JSON.stringify(data, null, 2));
+				const payload = JSON.stringify(data, null, 2);
+				const adapter = this.app.vault.adapter as typeof this.app.vault.adapter & { rename?(a: string, b: string): Promise<void> };
+				if (typeof adapter.rename === 'function') {
+					const tmp = `${path}.tmp`;
+					await adapter.write(tmp, payload);
+					await adapter.rename(tmp, path);
+				} else {
+					await adapter.write(path, payload);
+				}
 			}
 		} catch (e) {
 			console.error('Failed to save calendar.json:', e);
@@ -196,9 +213,10 @@ export class CalendarStore {
 	}
 
 	private matchesDate(it: CalendarItem, key: string): boolean {
-		if (!it.date) return false;
+		const dateRe = /^(\d{4})-(\d{2})-(\d{2})$/;
+		if (!it.date || !dateRe.test(it.date) || !dateRe.test(key)) return false;
 		const start = it.date;
-		const end = it.endDate && it.endDate >= start ? it.endDate : start;
+		const end = it.endDate && dateRe.test(it.endDate) && it.endDate >= start ? it.endDate : start;
 
 		const rec = it.recurrence || 'none';
 		if (rec === 'none') {
@@ -208,8 +226,9 @@ export class CalendarStore {
 		// If key is before start, recurrence hasn't started yet
 		if (key < start) return false;
 
-		// If recurrence has an end boundary
-		if (it.endDate && key > it.endDate) return false;
+		// Separate recurrence stop date (`until`) from event span (`endDate`) (#148)
+		const bound = it.until && dateRe.test(it.until) ? it.until : undefined;
+		if (bound && key > bound) return false;
 
 		const [sY, sM, sD] = start.split('-').map(Number);
 		const [kY, kM, kD] = key.split('-').map(Number);
@@ -218,14 +237,19 @@ export class CalendarStore {
 			case 'daily':
 				return true;
 			case 'weekly': {
-				const startDay = new Date(sY, sM - 1, sD).getDay();
-				const curDay = new Date(kY, kM - 1, kD).getDay();
+				const startDay = new Date(Date.UTC(sY, sM - 1, sD)).getUTCDay();
+				const curDay = new Date(Date.UTC(kY, kM - 1, kD)).getUTCDay();
 				return startDay === curDay;
 			}
-			case 'monthly':
-				return sD === kD;
-			case 'yearly':
-				return sM === kM && sD === kD;
+			case 'monthly': {
+				const lastDay = new Date(Date.UTC(kY, kM, 0)).getUTCDate();
+				return kD === Math.min(sD, lastDay);
+			}
+			case 'yearly': {
+				if (sM !== kM) return false;
+				const lastDay = new Date(Date.UTC(kY, kM, 0)).getUTCDate();
+				return kD === Math.min(sD, lastDay);
+			}
 			default:
 				return key >= start && key <= end;
 		}

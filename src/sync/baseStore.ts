@@ -34,10 +34,17 @@ export class FileBaseStore implements BaseStore {
 	async get(md5: string): Promise<string | null> {
 		if (!/^[0-9a-f]{32,64}$/.test(md5)) return null;
 		const a = this.app.vault.adapter;
+		const zp = this.path(md5, true);
 		try {
-			if (hasStreams() && (await a.exists(this.path(md5, true)))) return await inflate(await a.readBinary(this.path(md5, true)));
+			if (hasStreams() && (await a.exists(zp))) return await inflate(await a.readBinary(zp));
 		} catch {
-			/* unreadable: try the plain copy */
+			// Remove corrupted compressed ancestor so it doesn't stay poisoned (#250)
+			try {
+				await a.remove(zp);
+			} catch {
+				/* ignore */
+			}
+			this.known.delete(md5);
 		}
 		const p = this.path(md5, false);
 		if (!(await a.exists(p))) return null;
@@ -62,8 +69,15 @@ export class FileBaseStore implements BaseStore {
 				if (parent && !(await a.exists(parent))) await a.mkdir(parent);
 				await a.mkdir(this.dir);
 			}
-			if (packed) await a.writeBinary(p, packed);
-			else await a.write(p, text);
+			const tmp = `${p}.tmp`;
+			if (packed) await a.writeBinary(tmp, packed);
+			else await a.write(tmp, text);
+			try {
+				await a.rename(tmp, p);
+			} catch {
+				if (await a.exists(p)) await a.remove(p).catch(() => undefined);
+				await a.rename(tmp, p);
+			}
 		}
 		this.known.add(md5);
 	}

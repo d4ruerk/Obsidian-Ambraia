@@ -166,6 +166,13 @@ export class SyncManager {
 	private failCount = 0;
 	private errStreak = 0;
 	private fileFails = new Map<string, number>();
+	private saveChain: Promise<void> = Promise.resolve();
+	private firstDirtyAt = 0;
+	private hotUntil = 0;
+	private cachedDevTag: { key: string; tag: string } | null = null;
+	statusCode: 'folder_missing' | 'quota' | 'auth' | 'locked' | 'offline' | 'error' | null = null;
+	/** True once at least one sync cycle has completed successfully in this session (A3). */
+	hasCompletedCycle = false;
 
 	constructor(
 		private app: App,
@@ -391,7 +398,7 @@ export class SyncManager {
 	// ------------------------------------------------------------ data key
 
 	private cachedKey(kid: string, vaultId: string): Uint8Array | null {
-		if (this.dek && this.t.vaultId === vaultId) return this.dek;
+		if (this.dek && this.t.vaultId === vaultId && (!this.state.keyKid || this.state.keyKid === kid)) return this.dek;
 		const raw = this.secret(this.sfx(SECRET_KEY));
 		if (!raw) return null;
 		try {
@@ -406,6 +413,7 @@ export class SyncManager {
 
 	keepKey(kid: string, vaultId: string, dek: Uint8Array) {
 		this.dek = new Uint8Array(dek);
+		this.cachedDevTag = null;
 		try {
 			this.setSecret(this.sfx(SECRET_KEY), this.t.remember ? JSON.stringify({ kid, vaultId, k: b64(dek) }) : '');
 		} catch {
@@ -416,6 +424,7 @@ export class SyncManager {
 	forgetKey() {
 		if (this.dek) this.dek.fill(0);
 		this.dek = null;
+		this.cachedDevTag = null;
 		this.keyfileCache = null;
 		try {
 			this.setSecret(this.sfx(SECRET_KEY), '');
@@ -495,11 +504,12 @@ export class SyncManager {
 			return false;
 		}
 		this.dek = dek;
-		if (this.state.keyKid !== kf.kid || !this.state.vfs || this.state.vfs.vaultId !== kf.vaultId) {
+		// Rotating keyKid within the same vaultId must not wipe the VFS index (#203)
+		if (!this.state.vfs || this.state.vfs.vaultId !== kf.vaultId) {
 			this.resetStateMemory();
-			this.state.keyKid = kf.kid;
 			this.state.vfs = emptyVfsState(kf.vaultId);
 		}
+		this.state.keyKid = kf.kid;
 		this.plainRemote = null;
 		this.vfsRemote = new VfsRemoteStorage(inner, dek, kf, this.t.protectedLocked, anyKf.file.rev);
 		this.vfsRemote.rootId = root!.id;
@@ -572,7 +582,7 @@ export class SyncManager {
 			const name = v1Kf.names ? await decNameLegacyV1(v1Dek, f.name) : f.name;
 			if (name !== null) folders.set(f.id, name);
 		}
-		const resolvePath = (f: import('./types').RemoteFile): string | null => {
+		const resolvePath = (f: import('./types').RemoteFile, ownNameOverride?: string | null): string | null => {
 			const segs: string[] = [];
 			let cur: import('./types').RemoteFile | undefined = f;
 			let guard = 0;
@@ -582,7 +592,7 @@ export class SyncManager {
 				segs.unshift(pname);
 				cur = all.find((x) => x.id === cur!.parentId);
 			}
-			const ownName = v1Kf.names ? null : f.name;
+			const ownName = ownNameOverride !== undefined ? ownNameOverride : (v1Kf.names ? null : f.name);
 			return ownName ? [...segs, ownName].join('/') : null;
 		};
 
@@ -591,13 +601,15 @@ export class SyncManager {
 		const vfsRemote = new VfsRemoteStorage(inner, dek, keyfile, true, kfFile.rev);
 		vfsRemote.rootId = rootId;
 		const vfs = emptyVfsState(keyfile.vaultId);
+		const newBase: Record<string, import('./types').BaseEntry> = {};
 		const me = deviceId(this.app);
+		const legacyFilesToRemove: import('./types').RemoteFile[] = [];
 
 		for (const f of all) {
 			if (f.isFolder || f.id === v1File.id || f.name === KEYFILE_V1 || f.name === KEYFILE_V2) continue;
 			let path = v1Kf.names ? await decNameLegacyV1(v1Dek, f.name) : f.name;
 			if (path && f.parentId && f.parentId !== rootId) {
-				const prefix = resolvePath({ ...f, name: path });
+				const prefix = resolvePath(f, path);
 				if (prefix) path = prefix;
 			}
 			if (!path) continue;
@@ -628,6 +640,8 @@ export class SyncManager {
 					contentClock: vfs.clock,
 					contentWriter: me,
 				};
+				newBase[norm] = { id: nodeId, nodeId, isFolder: false, sha256: sha, blobId: up.objectId, bucket: up.bucket, mtime, size: plain.byteLength };
+				legacyFilesToRemove.push(f);
 			} catch {
 				/* skip unreadable legacy entry */
 			}
@@ -654,12 +668,26 @@ export class SyncManager {
 		this.resetStateMemory();
 		this.state.keyKid = keyfile.kid;
 		this.state.vfs = vfs;
+		this.state.base = newBase;
 		await this.saveStateNow();
 		this.plainRemote = null;
 		this.vfsRemote = vfsRemote;
 		this.unlockShown = false;
 
 		await (inner.permanentDelete ? inner.permanentDelete(v1File.id) : inner.trash(v1File.id)).catch(() => undefined);
+		// Remove migrated v1 ciphertext files so orphans don't linger on cloud (#205)
+		const rmPool = async <T>(items: T[], concurrency: number, fn: (item: T) => Promise<void>) => {
+			let idx = 0;
+			await Promise.all(
+				Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+					while (idx < items.length) await fn(items[idx++]);
+				}),
+			);
+		};
+		await rmPool(legacyFilesToRemove, 4, async (f) => {
+			if (f.name === KEYFILE_V2 || f.name === '.ambraia') return;
+			await (inner.permanentDelete ? inner.permanentDelete(f.id) : inner.trash(f.id)).catch(() => undefined);
+		});
 		if (this.t.enabled) this.start();
 	}
 
@@ -692,6 +720,12 @@ export class SyncManager {
 			}
 		}
 		return out;
+	}
+
+	clearRemoteCache() {
+		this.inner = null;
+		this.plainRemote = null;
+		this.vfsRemote = null;
 	}
 
 	async inspectRemote(): Promise<{ keyfile: KeyfileV2 | null; legacy: boolean; hasFiles: boolean }> {
@@ -885,16 +919,29 @@ export class SyncManager {
 			hooks.onCommitted?.();
 
 			// Permanently purge old plaintext files & folders from the cloud (bounded parallel)
+			// Skip removing files that were too large to migrate (#206) and reuse invAfter (#227)
 			const invAfter = await inner.listAll(root.id);
-			const protectedDirs = new Set([
-				(await vfsRemote.ensureMetaDir()).id,
-				...Array.from(await (async () => {
-					const inv = await vfsRemote.scanInventory(root.id);
-					return [...inv.bucketFolders.values()].map((f) => f.id);
-				})()),
-			]);
+			const metaDir = await vfsRemote.ensureMetaDir();
+			const bucketNames = new Set(Object.values(vfs.nodes).map((n) => n.bucket).filter((b): b is string => !!b));
+			const protectedDirs = new Set([metaDir.id]);
+			for (const f of invAfter) {
+				if (f.isFolder && f.parentId === root.id && bucketNames.has(f.name)) protectedDirs.add(f.id);
+			}
+			const hasOversizedChild = (folderId: string): boolean => {
+				for (const f of invAfter) {
+					if (f.parentId !== folderId) continue;
+					if (!f.isFolder && (f.size ?? 0) > maxBytes) return true;
+					if (f.isFolder && hasOversizedChild(f.id)) return true;
+				}
+				return false;
+			};
 			const oldTop = invAfter.filter(
-				(f) => f.parentId === root.id && f.id !== kfFile.id && !protectedDirs.has(f.id) && f.name !== '.ambraia',
+				(f) =>
+					f.parentId === root.id &&
+					f.id !== kfFile.id &&
+					!protectedDirs.has(f.id) &&
+					f.name !== '.ambraia' &&
+					(f.isFolder ? !hasOversizedChild(f.id) : (f.size ?? 0) <= maxBytes),
 			);
 			if (oldTop.length) {
 				let removed = 0;
@@ -958,12 +1005,28 @@ export class SyncManager {
 	async changeFolder(newFolder: string): Promise<'reused' | 'initialized' | 'locked'> {
 		const f = cleanPath(newFolder);
 		if (!f || f === this.folder) return 'reused';
+		const prevFolder = this.t.folder;
 		const prevDek = this.dek ? new Uint8Array(this.dek) : null;
 		const prevKf = this.keyfileCache;
 		this.stop('idle');
 		await this.idle();
+		// Validate/probe target folder before resetting local state (#207)
+		const prevInner = this.inner;
 		this.t.folder = f;
 		this.inner = null;
+		let root: Awaited<ReturnType<Remote['findRoot']>> = null;
+		let anyKf: Awaited<ReturnType<typeof readAnyKeyfile>> = null;
+		if (this.t.protected) {
+			try {
+				const inner = this.getInner();
+				root = await inner.findRoot();
+				anyKf = root ? await readAnyKeyfile(inner, root.id).catch(() => null) : null;
+			} catch (e) {
+				this.t.folder = prevFolder;
+				this.inner = prevInner;
+				throw e;
+			}
+		}
 		this.plainRemote = null;
 		this.vfsRemote = null;
 		this.problem = null;
@@ -981,8 +1044,6 @@ export class SyncManager {
 		}
 
 		const inner = this.getInner();
-		const root = await inner.findRoot();
-		const anyKf = root ? await readAnyKeyfile(inner, root.id).catch(() => null) : null;
 		if (anyKf) {
 			this.t.protected = true;
 			this.t.protectedLocked = true;
@@ -1141,10 +1202,14 @@ export class SyncManager {
 		let extra: { intro?: DeviceIntro; members?: Record<string, number>; revoked?: Record<string, number> } = {};
 		if (reg) {
 			await reg.readmit(newDevId, { id: meId, name: deviceName(this.app) }).catch(() => undefined);
-			const res = await reg.introduce(meId, newDevId);
-			const rest = { ...res.revoked };
-			delete rest[newDevId];
-			extra = { intro: res.intro, members: { ...res.members, [newDevId]: res.intro.at }, revoked: rest };
+			try {
+				const res = await reg.introduce(meId, newDevId);
+				const rest = { ...res.revoked };
+				delete rest[newDevId];
+				extra = { intro: res.intro, members: { ...res.members, [newDevId]: res.intro.at }, revoked: rest };
+			} catch (e) {
+				this.addLog('warn', tx('Elenco dispositivi non aggiornato: {0}', (e as Error)?.message ?? e));
+			}
 		}
 		const ck = this.t.protected ? null : this.circleKey();
 		return {
@@ -1214,8 +1279,8 @@ export class SyncManager {
 		const key = this.t.protected && this.dek && this.t.vaultId ? await deriveCircleKey(this.dek, this.t.vaultId) : null;
 		const place = this.controlRemote(await devicesFolder(this.folder));
 		if (!this.registryMoved) {
-			this.registryMoved = true;
-			await moveLegacyRegistry(this.controlRemote(await legacyDevicesFolder(this.folder)), place);
+			const moved = await moveLegacyRegistry(this.controlRemote(await legacyDevicesFolder(this.folder)), place);
+			if (moved) this.registryMoved = true;
 		}
 		const reg = new DeviceRegistry(place, key, this.registryKeys());
 		this.registryCache = { key: cacheKey, reg };
@@ -1224,12 +1289,12 @@ export class SyncManager {
 
 	async beat(force = false) {
 		if (!force && Date.now() - this.lastBeat < BEAT_EVERY) return;
-		this.lastBeat = Date.now();
 		try {
 			const reg = await this.registry();
 			if (!reg) return;
 			const folders = this.hub.managers.filter((m) => m.connected).map((m) => ({ p: m.t.provider, f: m.folder }));
 			const cmd = await reg.heartbeat({ id: deviceId(this.app), name: deviceName(this.app), platform: platformName(), version: this.plugin.manifest.version, folders });
+			this.lastBeat = Date.now();
 			if (cmd) return void (await this.hub.runCommand(this, cmd));
 			const me = deviceId(this.plugin.app);
 			await this.plugin.shares?.syncWith({ readShares: () => reg.readShares(), writeShare: (id, d) => reg.writeShare(id, d, me), removeShare: (id) => reg.removeShare(id) });
@@ -1278,32 +1343,54 @@ export class SyncManager {
 	}
 
 	private async loadState() {
-		try {
-			const adapter = this.app.vault.adapter;
-			for (const p of [this.statePath, this.legacyStatePath]) {
+		const adapter = this.app.vault.adapter;
+		const candidates = [this.statePath, `${this.statePath}.bak`, this.legacyStatePath];
+		for (const p of candidates) {
+			try {
 				if (!(await adapter.exists(p))) continue;
 				const s = JSON.parse(await adapter.read(p)) as SyncState;
 				if (s && s.vaultKey === this.stateKey) {
 					this.state = migrateState({ ...emptyState(this.stateKey), ...s });
 					return;
 				}
+			} catch (e) {
+				this.addLog('warn', tx('Stato della sincronizzazione illeggibile, verrà ricostruito: {0}', e));
 			}
-		} catch (e) {
-			this.addLog('warn', tx('Stato della sincronizzazione illeggibile, verrà ricostruito: {0}', e));
 		}
 		this.state = emptyState(this.stateKey);
 	}
 
-	private saveStateNow = async () => {
-		try {
-			await ensureStateDir(this.app);
-			const tmp = this.statePath + '.tmp';
-			await this.app.vault.adapter.write(tmp, JSON.stringify(this.state));
-			if (await this.app.vault.adapter.exists(this.statePath)) await this.app.vault.adapter.remove(this.statePath);
-			await this.app.vault.adapter.rename(tmp, this.statePath);
-		} catch (e) {
-			this.addLog('error', tx('Impossibile salvare lo stato: {0}', e));
-		}
+	private saveStateNow = (): Promise<void> => {
+		// Serialize concurrent saves with a Promise queue and keep a .bak copy (#6)
+		const run = this.saveChain.then(async () => {
+			try {
+				await ensureStateDir(this.app);
+				const adapter = this.app.vault.adapter;
+				const tmp = this.statePath + '.tmp';
+				const bak = this.statePath + '.bak';
+				const data = JSON.stringify(this.state);
+				await adapter.write(tmp, data);
+				if (await adapter.exists(this.statePath)) {
+					try {
+						const prev = await adapter.read(this.statePath);
+						await adapter.write(bak, prev);
+					} catch {
+						/* best-effort backup */
+					}
+					try {
+						await adapter.rename(tmp, this.statePath);
+						return;
+					} catch {
+						await adapter.remove(this.statePath).catch(() => undefined);
+					}
+				}
+				await adapter.rename(tmp, this.statePath);
+			} catch (e) {
+				this.addLog('error', tx('Impossibile salvare lo stato: {0}', e));
+			}
+		});
+		this.saveChain = run.catch(() => undefined);
+		return run;
 	};
 
 	onDelete(f: TAbstractFile) {
@@ -1342,12 +1429,26 @@ export class SyncManager {
 	onLocal(path: string) {
 		if (!this.started || this.local.isIgnored(path)) return;
 		this.dirty.add(path);
+		const now = Date.now();
+		this.hotUntil = now + 60_000;
+		if (!this.firstDirtyAt) this.firstDirtyAt = now;
 		this.emit();
 		if (this.pushTimer) window.clearTimeout(this.pushTimer);
+		// Debounce with max-wait <= 2500ms so continuous typing still pushes regularly (#232)
+		const delay = Math.max(300, Math.min(this.settings.pushDelayMs, 500));
+		const elapsed = now - this.firstDirtyAt;
+		if (elapsed >= 2500) {
+			this.pushTimer = null;
+			this.firstDirtyAt = 0;
+			this.requestSync();
+			return;
+		}
+		const wait = Math.min(delay, Math.max(50, 2500 - elapsed));
 		this.pushTimer = window.setTimeout(() => {
 			this.pushTimer = null;
+			this.firstDirtyAt = 0;
 			this.requestSync();
-		}, Math.max(300, this.settings.pushDelayMs));
+		}, wait);
 	}
 
 	/**
@@ -1362,7 +1463,12 @@ export class SyncManager {
 			repaired = true;
 		} else {
 			for (const [k, v] of Object.entries(base)) {
-				if (!k || !v || typeof v !== 'object' || typeof (v as { hash?: unknown }).hash !== 'string') {
+				const e = v as { id?: unknown; nodeId?: unknown; isFolder?: unknown; mtime?: unknown } | null;
+				const hasId = (typeof e?.id === 'string' && e.id.length > 0) || (typeof e?.nodeId === 'string' && e.nodeId.length > 0);
+				const validFolder = typeof e?.isFolder === 'boolean';
+				const validMtime = e?.mtime === undefined || (typeof e.mtime === 'number' && Number.isFinite(e.mtime));
+				// Drop stray root configDir entries (#3) and truly malformed BaseEntry rows (#1)
+				if (!k || k === this.local.configDir || k === `${this.local.configDir}/` || !e || typeof e !== 'object' || !hasId || !validFolder || !validMtime) {
 					delete base[k];
 					repaired = true;
 				}
@@ -1453,7 +1559,9 @@ export class SyncManager {
 		}
 		if (now < this.backoffUntil) return;
 		const focused = typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus();
-		const interval = (focused ? this.settings.pollSeconds : this.settings.backgroundPollSeconds) * 1000;
+		const hot = focused && now < this.hotUntil;
+		const baseInterval = (focused ? this.settings.pollSeconds : this.settings.backgroundPollSeconds) * 1000;
+		const interval = hot ? Math.min(baseInterval, 3000) : baseInterval;
 		if (now - this.lastRemoteCheck >= Math.max(2000, interval)) {
 			const full = now - this.lastFull > 10 * 60_000;
 			this.requestSync(full);
@@ -1476,7 +1584,7 @@ export class SyncManager {
 				if (!b || (!e.isFolder && (b.mtime !== e.mtime || b.size !== e.size))) this.dirty.add(e.path);
 			}
 			for (const k of Object.keys(this.state.base)) {
-				if (this.local.isConfigPath(k) && !seen.has(k)) this.dirty.add(k);
+				if (this.local.isConfigPath(k) && k !== this.local.configDir && !seen.has(k)) this.dirty.add(k);
 			}
 			if (this.dirty.size) this.requestSync();
 		} catch (e) {
@@ -1576,7 +1684,11 @@ export class SyncManager {
 			let report: SyncReport;
 			if (this.vfsRemote && this.dek && this.t.vaultId) {
 				const devId = deviceId(this.app);
-				const devTag = await deriveDeviceTag(this.dek, this.t.vaultId, devId);
+				const tagKey = `${this.t.vaultId}:${devId}:${this.state.keyKid ?? ''}`;
+				if (this.cachedDevTag?.key !== tagKey) {
+					this.cachedDevTag = { key: tagKey, tag: await deriveDeviceTag(this.dek, this.t.vaultId, devId) };
+				}
+				const devTag = this.cachedDevTag.tag;
 				const engine = new VfsSyncEngine(this.state, this.local, this.vfsRemote, devId, devTag, this.sharedEngineOpts(massMode));
 				report = await engine.run(snapshot, full);
 			} else {
@@ -1687,6 +1799,7 @@ export class SyncManager {
 			const msg = tx('La cartella "{0}" su {1} è stata eliminata o spostata. La sincronizzazione è in pausa: puoi ricrearla dalle impostazioni per riprendere subito.', this.folder, name);
 			this.backoffMs = 0;
 			this.backoffUntil = now + 15 * MIN;
+			this.statusCode = 'folder_missing';
 			this.setStatus('error', msg);
 			this.noteProblem('root', msg, true, true);
 			return;
@@ -1746,6 +1859,10 @@ export class SyncManager {
 
 	private afterCycle(report: SyncReport) {
 		this.lastOk = Date.now();
+		this.hasCompletedCycle = true;
+		if (report.uploaded.length || report.downloaded.length || report.renamedLocal.length || report.renamedRemote.length) {
+			this.hotUntil = Date.now() + 60_000;
+		}
 		this.recovered();
 		if (report.uploaded.length) this.uploadedSinceSpace += this.plannedBytes;
 		this.plannedBytes = 0;
@@ -1792,14 +1909,14 @@ export class SyncManager {
 	private shortBy: { free: number; need: number } | null = null;
 
 	private async checkSpace(bytes: number): Promise<boolean> {
-		this.plannedBytes = bytes;
 		const s = await this.getSpace(bytes > 20 * 1024 * 1024 ? 2 * MIN : 15 * MIN);
 		if (!s) return true;
-		const free = s.total - s.used - this.uploadedSinceSpace;
+		const free = s.total - s.used - this.uploadedSinceSpace - this.plannedBytes;
 		if (free < bytes) {
 			this.shortBy = { free: Math.max(0, free), need: bytes };
 			return false;
 		}
+		this.plannedBytes += bytes;
 		const left = free - bytes;
 		if (left < Math.max(s.total * 0.03, Math.min(200 * 1024 * 1024, s.total * 0.1))) {
 			const msg = tx('Su {0} restano solo {1} liberi su {2}. Quando lo spazio finirà sospenderò i caricamenti senza perdere nulla, ma conviene liberare spazio o aumentare il piano.', this.label, formatBytes(left), formatBytes(s.total));
@@ -1868,8 +1985,13 @@ export class SyncManager {
 	}
 
 	private trackFileErrors(report: SyncReport) {
-		const next = new Map<string, number>();
-		for (const e of report.errors) next.set(e.path, (this.fileFails.get(e.path) ?? 0) + 1);
+		const next = new Map(this.fileFails);
+		const failedPaths = new Set(report.errors.map((e) => e.path));
+		for (const p of [...report.uploaded, ...report.downloaded, ...report.deletedLocal, ...report.deletedRemote, ...report.merged]) {
+			const clean = p.replace(/\/$/, '');
+			if (!failedPaths.has(clean)) next.delete(clean);
+		}
+		for (const e of report.errors) next.set(e.path, (next.get(e.path) ?? 0) + 1);
 		this.fileFails = next;
 		const stuck = [...next].filter(([, n]) => n === 3).map(([p]) => p);
 		if (stuck.length) {
@@ -1936,9 +2058,9 @@ export class SyncManager {
 		for (const err of r.errors) this.addLog('error', `${err.path}: ${err.error}`);
 		if (r.merged.length) this.addLog('info', tx('Modifiche fatte su due dispositivi unite in una sola versione: {0}', r.merged.join(', ')));
 		for (const x of r.replaced) this.addLog('info', tx('"{0}" modificato negli stessi punti su due dispositivi: vale la versione più recente.', x.path));
-		const cfg = r.downloaded.filter((p) => this.local.isConfigPath(p));
+		const cfg = r.downloaded.filter((p) => this.local.isConfigPath(p) && !p.endsWith('/'));
 		if (cfg.includes(`${this.pluginDir}/data.json`)) void this.plugin.onExternalSettingsChange();
-		if (cfg.some((p) => p !== `${this.pluginDir}/data.json`)) this.hub.offerReload();
+		if (cfg.some((p) => p !== `${this.pluginDir}/data.json` && p !== this.local.configDir)) this.hub.offerReload();
 	}
 
 	// ------------------------------------------------------------ status UI
@@ -1946,11 +2068,19 @@ export class SyncManager {
 	private setStatus(s: SyncStatus, detail = '') {
 		this.status = s;
 		this.statusDetail = detail;
+		if (s === 'idle' || s === 'syncing' || s === 'off' || s === 'paused') this.statusCode = null;
+		else if (s === 'auth' || s === 'locked' || s === 'offline') this.statusCode = s;
+		else if (s === 'full') this.statusCode = 'quota';
+		else if (s === 'error' && this.statusCode !== 'folder_missing') this.statusCode = 'error';
 		this.emit();
 	}
 
 	get pendingCount() {
 		return this.dirty.size;
+	}
+
+	getPendingPaths(): string[] {
+		return [...this.dirty].sort();
 	}
 
 	statusText(): { icon: string; text: string; tip: string } {
@@ -1979,10 +2109,20 @@ export class SyncManager {
 			case 'paused':
 				return { icon: 'pause-circle', text: '', tip: this.statusDetail || tx('In pausa') };
 			case 'full':
-				return { icon: 'hard-drive', text: pending ? String(pending) : '', tip: tx('{0} è pieno: {1} modifiche in attesa di caricamento. I file dagli altri dispositivi continuano ad arrivare.', this.label, pending) };
+				return {
+					icon: 'hard-drive',
+					text: pending ? String(pending) : '',
+					tip: pending === 1
+						? tx('{0} è pieno: 1 modifica in attesa di caricamento. I file dagli altri dispositivi continuano ad arrivare.', this.label)
+						: tx('{0} è pieno: {1} modifiche in attesa di caricamento. I file dagli altri dispositivi continuano ad arrivare.', this.label, pending),
+				};
 			default:
 				return pending
-					? { icon: 'cloud-upload', text: String(pending), tip: tx('{0} modifiche in coda', pending) }
+					? {
+						icon: 'cloud-upload',
+						text: String(pending),
+						tip: pending === 1 ? tx('1 modifica in coda') : tx('{0} modifiche in coda', pending),
+					}
 					: { icon: 'cloud', text: '', tip: tx('Sincronizzato con {0}{1} · ultimo controllo {2}', this.label, lock, last) };
 		}
 	}

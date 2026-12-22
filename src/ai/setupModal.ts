@@ -132,6 +132,7 @@ export class AiSetupModal extends Modal {
 			if (p.keyUrl) {
 				const a = keyRow.createEl('a', { text: tx('Ottieni una chiave su {0}', p.name), href: p.keyUrl });
 				a.setAttr('target', '_blank');
+				a.setAttr('rel', 'noopener noreferrer');
 			}
 		}
 		if (error) {

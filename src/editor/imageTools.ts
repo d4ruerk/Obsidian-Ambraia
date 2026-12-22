@@ -3,6 +3,7 @@ import { editorInfoField, MarkdownView, Menu, normalizePath, Notice, requestUrl,
 import type AmbraiaPlugin from '../main';
 import { BarItem, FloatingBar } from '../ui/floatingBar';
 import { confirm, openExternal, prompt, sanitizeFileName } from '../ui/util';
+import { extFromContentType } from '../media/images';
 import { Embed, embedMatchesName, findEmbeds, formatEmbed, parseEmbed } from './textOps';
 import { tx } from '../i18n';
 
@@ -189,9 +190,8 @@ function buildItems(plugin: AmbraiaPlugin, ref: EmbedRef, e: Embed, after: () =>
 				m.addItem((i) =>
 					i.setTitle(tx('Scarica nel vault')).setIcon('download').onClick(async () => {
 						try {
-							const r = await requestUrl({ url: e.target, headers: { 'User-Agent': 'Ambraia/1.1.3 (+https://github.com/d4ruerk/Obsidian-Ambraia)' } });
-							const type = (r.headers['content-type'] ?? '').split(';')[0];
-							const ext = /png/.test(type) ? 'png' : /gif/.test(type) ? 'gif' : /webp/.test(type) ? 'webp' : /svg/.test(type) ? 'svg' : 'jpg';
+							const r = await requestUrl({ url: e.target, headers: { 'User-Agent': 'Ambraia/1.1.4 (+https://github.com/d4ruerk/Obsidian-Ambraia)' } });
+							const ext = extFromContentType(r.headers['content-type'] ?? '');
 							let base = 'immagine';
 							try {
 								base = sanitizeFileName(decodeURIComponent(new URL(e.target).pathname.split('/').pop() ?? '').replace(/\.[^.]+$/, '')) || base;

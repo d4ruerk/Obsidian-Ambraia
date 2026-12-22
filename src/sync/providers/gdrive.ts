@@ -320,8 +320,8 @@ export class GoogleDrive implements RemoteAPI {
 					const f = c.file;
 					const props = f?.appProperties ?? {};
 					const mine = props[VAULT_PROP] === this.key || props[ROOT_PROP] === this.key;
-					if (c.removed || !f || f.trashed || !mine) changes.push({ fileId: c.fileId, removed: true });
-					else changes.push({ fileId: c.fileId, removed: false, file: toRemote(f) });
+					if (c.removed || !f || f.trashed) changes.push({ fileId: c.fileId, removed: true });
+					else if (mine) changes.push({ fileId: c.fileId, removed: false, file: toRemote(f) });
 				}
 				if (r.newStartPageToken) newToken = r.newStartPageToken;
 				page = r.nextPageToken;
@@ -332,7 +332,20 @@ export class GoogleDrive implements RemoteAPI {
 
 	async createFolder(name: string, parentId: string): Promise<RemoteFile> {
 		const existing = await this.findChild(parentId, name);
-		if (existing && existing.isFolder) return existing;
+		if (existing && existing.isFolder) {
+			// Ensure existing folder carries VAULT_PROP so listAll()/changes.list() see it (#12)
+			try {
+				const patched = await this.json<DriveFile>({
+					url: `${API}/files/${enc(existing.id)}?fields=${enc(FIELDS)}`,
+					method: 'PATCH',
+					contentType: 'application/json',
+					body: JSON.stringify({ appProperties: { [VAULT_PROP]: this.key } }),
+				});
+				return toRemote(patched);
+			} catch {
+				return existing;
+			}
+		}
 		return toRemote(await this.create({ name, mimeType: FOLDER, parents: [parentId], appProperties: { [VAULT_PROP]: this.key } }));
 	}
 

@@ -118,6 +118,8 @@ export interface BaseEntry {
 	bucket?: string;
 	/** Remote version tag at the last sync. */
 	rev?: string;
+	/** Remote modifiedTime at the last sync (fallback when rev/hash are unavailable). */
+	remoteMtime?: string;
 	mtime?: number;
 	size?: number;
 }
