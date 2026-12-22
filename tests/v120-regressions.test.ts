@@ -76,7 +76,7 @@ describe('Ambraia 1.2.0 regressions', () => {
 		const app = new FakeApp();
 		const fakePlugin = {
 			app,
-			manifest: { id: 'ambraia', name: 'Ambraia', version: '1.2.0', dir: '.obsidian/plugins/ambraia' },
+			manifest: { id: 'ambraia', name: 'Ambraia', version: '1.1.6', dir: '.obsidian/plugins/ambraia' },
 			settings: { ...DEFAULT_SETTINGS },
 			saveSettings: async () => undefined,
 			refreshDecorations: () => undefined,

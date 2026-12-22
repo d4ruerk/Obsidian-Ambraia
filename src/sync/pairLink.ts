@@ -105,7 +105,7 @@ async function defaultRelayHttp(url: string, method: string, body?: string, thro
 			method,
 			...(body !== undefined ? { body } : {}),
 			headers: {
-				'User-Agent': 'Ambraia/1.2.0 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
+				'User-Agent': 'Ambraia/1.1.6 (+https://github.com/d4ruerk/Obsidian-Ambraia)',
 				'X-Firebase': 'no',
 				'X-UnifiedPush': '0',
 			},
